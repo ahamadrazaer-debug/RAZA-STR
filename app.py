@@ -5,8 +5,8 @@ import os
 import math
 
 # ============================================================
-# RAZASTR - BUILD 7
-# STRUCTURAL BUILDING MODEL ENGINE
+# RAZASTR - BUILD 8
+# GRID ENGINE
 # ============================================================
 
 st.set_page_config(
@@ -43,9 +43,12 @@ if "architecture_detection" not in st.session_state:
 if "structural_model" not in st.session_state:
     st.session_state.structural_model = None
 
+if "grid_model" not in st.session_state:
+    st.session_state.grid_model = None
+
 
 # ============================================================
-# HELPER FUNCTIONS
+# PROJECT HELPERS
 # ============================================================
 
 def get_current_project():
@@ -81,6 +84,7 @@ def create_project(
         "dxf_processed": False,
         "architecture_detected": False,
         "structural_model_created": False,
+        "grid_created": False,
         "created_at": datetime.now().strftime(
             "%Y-%m-%d %H:%M:%S"
         ),
@@ -90,6 +94,10 @@ def create_project(
     st.session_state.current_project = name
 
 
+# ============================================================
+# DXF HELPERS
+# ============================================================
+
 def save_uploaded_dxf(uploaded_file):
     try:
         file_bytes = uploaded_file.getvalue()
@@ -98,7 +106,6 @@ def save_uploaded_dxf(uploaded_file):
             delete=False,
             suffix=".dxf",
         ) as temp_file:
-
             temp_file.write(file_bytes)
             return temp_file.name
 
@@ -115,7 +122,6 @@ def get_entity_layer(entity):
 
 def get_text_value(entity):
     try:
-
         if entity.dxftype() == "TEXT":
             return entity.dxf.text
 
@@ -138,15 +144,15 @@ def point_distance(p1, p2):
         return 0.0
 
 
+# ============================================================
+# ARCHITECTURE DETECTION
+# ============================================================
+
 def detect_architecture_elements(uploaded_file):
-    """
-    BUILD 6 compatible DXF detector.
-    """
 
     try:
         import ezdxf
     except ImportError:
-
         return {
             "success": False,
             "error": (
@@ -158,7 +164,6 @@ def detect_architecture_elements(uploaded_file):
     temp_path = save_uploaded_dxf(uploaded_file)
 
     if not temp_path:
-
         return {
             "success": False,
             "error": "Unable to save DXF.",
@@ -193,7 +198,6 @@ def detect_architecture_elements(uploaded_file):
             if entity_type == "LINE":
 
                 try:
-
                     start = entity.dxf.start
                     end = entity.dxf.end
 
@@ -239,7 +243,6 @@ def detect_architecture_elements(uploaded_file):
                     if entity_type == "LWPOLYLINE":
 
                         for point in entity.get_points():
-
                             points.append(
                                 (
                                     float(point[0]),
@@ -338,7 +341,6 @@ def detect_architecture_elements(uploaded_file):
                             "DR",
                         ]
                     ):
-
                         door_candidates.append(
                             text_record
                         )
@@ -350,7 +352,6 @@ def detect_architecture_elements(uploaded_file):
                             "WIN",
                         ]
                     ):
-
                         window_candidates.append(
                             text_record
                         )
@@ -363,7 +364,6 @@ def detect_architecture_elements(uploaded_file):
                             "STAIRWAY",
                         ]
                     ):
-
                         stair_candidates.append(
                             text_record
                         )
@@ -377,7 +377,6 @@ def detect_architecture_elements(uploaded_file):
                             "SHAFT",
                         ]
                     ):
-
                         core_candidates.append(
                             text_record
                         )
@@ -409,13 +408,10 @@ def detect_architecture_elements(uploaded_file):
                     "PARTITION",
                 ]
             ):
-
                 wall_candidates.append(
                     {
                         "layer": layer_name,
-                        "reason": (
-                            "Wall-related layer"
-                        ),
+                        "reason": "Wall-related layer",
                     }
                 )
 
@@ -426,13 +422,10 @@ def detect_architecture_elements(uploaded_file):
                     "DOORS",
                 ]
             ):
-
                 door_candidates.append(
                     {
                         "layer": layer_name,
-                        "reason": (
-                            "Door-related layer"
-                        ),
+                        "reason": "Door-related layer",
                     }
                 )
 
@@ -443,13 +436,10 @@ def detect_architecture_elements(uploaded_file):
                     "WINDOWS",
                 ]
             ):
-
                 window_candidates.append(
                     {
                         "layer": layer_name,
-                        "reason": (
-                            "Window-related layer"
-                        ),
+                        "reason": "Window-related layer",
                     }
                 )
 
@@ -461,13 +451,10 @@ def detect_architecture_elements(uploaded_file):
                     "STAIRCASE",
                 ]
             ):
-
                 stair_candidates.append(
                     {
                         "layer": layer_name,
-                        "reason": (
-                            "Stair-related layer"
-                        ),
+                        "reason": "Stair-related layer",
                     }
                 )
 
@@ -480,13 +467,10 @@ def detect_architecture_elements(uploaded_file):
                     "SHAFT",
                 ]
             ):
-
                 core_candidates.append(
                     {
                         "layer": layer_name,
-                        "reason": (
-                            "Core/lift-related layer"
-                        ),
+                        "reason": "Core/lift-related layer",
                     }
                 )
 
@@ -514,14 +498,10 @@ def detect_architecture_elements(uploaded_file):
                 )
             ),
             "line_count": len(lines),
-            "polyline_count": len(
-                polylines
-            ),
+            "polyline_count": len(polylines),
             "circle_count": len(circles),
             "text_count": len(texts),
-            "dimension_count": len(
-                dimensions
-            ),
+            "dimension_count": len(dimensions),
             "lines": lines,
             "polylines": polylines,
             "circles": circles,
@@ -542,9 +522,7 @@ def detect_architecture_elements(uploaded_file):
 
     finally:
 
-        if temp_path and os.path.exists(
-            temp_path
-        ):
+        if temp_path and os.path.exists(temp_path):
 
             try:
                 os.remove(temp_path)
@@ -552,11 +530,11 @@ def detect_architecture_elements(uploaded_file):
                 pass
 
 
+# ============================================================
+# MODEL EXTENTS
+# ============================================================
+
 def get_model_extents(detection):
-    """
-    Calculates approximate XY extents from
-    detected lines, polylines and circles.
-    """
 
     x_values = []
     y_values = []
@@ -656,17 +634,14 @@ def get_model_extents(detection):
     }
 
 
+# ============================================================
+# BUILD 7 STRUCTURAL MODEL
+# ============================================================
+
 def build_structural_model(
     detection,
     project,
 ):
-    """
-    Converts architecture detection into
-    a structured building model.
-
-    BUILD 7 deliberately does NOT generate
-    structural columns/beams/grid.
-    """
 
     extents = get_model_extents(
         detection
@@ -688,41 +663,6 @@ def build_structural_model(
 
     total_height = (
         floors * floor_height
-    )
-
-    wall_count = len(
-        detection.get(
-            "wall_candidates",
-            [],
-        )
-    )
-
-    door_count = len(
-        detection.get(
-            "door_candidates",
-            [],
-        )
-    )
-
-    window_count = len(
-        detection.get(
-            "window_candidates",
-            [],
-        )
-    )
-
-    stair_count = len(
-        detection.get(
-            "stair_candidates",
-            [],
-        )
-    )
-
-    core_count = len(
-        detection.get(
-            "core_candidates",
-            [],
-        )
     )
 
     model = {
@@ -756,11 +696,36 @@ def build_structural_model(
             ),
         },
         "architecture": {
-            "wall_candidates": wall_count,
-            "door_candidates": door_count,
-            "window_candidates": window_count,
-            "stair_candidates": stair_count,
-            "core_candidates": core_count,
+            "wall_candidates": len(
+                detection.get(
+                    "wall_candidates",
+                    [],
+                )
+            ),
+            "door_candidates": len(
+                detection.get(
+                    "door_candidates",
+                    [],
+                )
+            ),
+            "window_candidates": len(
+                detection.get(
+                    "window_candidates",
+                    [],
+                )
+            ),
+            "stair_candidates": len(
+                detection.get(
+                    "stair_candidates",
+                    [],
+                )
+            ),
+            "core_candidates": len(
+                detection.get(
+                    "core_candidates",
+                    [],
+                )
+            ),
             "closed_spaces": 0,
         },
         "structural": {
@@ -786,10 +751,246 @@ def build_structural_model(
 
 
 # ============================================================
+# BUILD 8 GRID ENGINE
+# ============================================================
+
+def create_grid_axis(
+    start,
+    end,
+    spacing,
+):
+    """
+    Creates grid coordinates between start and end.
+    Last interval may be smaller than the requested spacing.
+    """
+
+    if end <= start:
+        return [round(start, 3)]
+
+    if spacing <= 0:
+        spacing = 5.0
+
+    coordinates = []
+    current = start
+
+    coordinates.append(
+        round(current, 3)
+    )
+
+    while current + spacing < end:
+
+        current += spacing
+
+        coordinates.append(
+            round(current, 3)
+        )
+
+    if abs(coordinates[-1] - end) > 0.001:
+
+        coordinates.append(
+            round(end, 3)
+        )
+
+    return coordinates
+
+
+def build_grid_model(
+    structural_model,
+    x_spacing,
+    y_spacing,
+):
+    """
+    BUILD 8 preliminary structural grid engine.
+
+    Generates:
+    - X axis grid
+    - Y axis grid
+    - grid intersections
+    - grid labels
+    - grid spacing
+    """
+
+    geometry = structural_model[
+        "geometry"
+    ]
+
+    min_x = float(
+        geometry["min_x"]
+    )
+
+    max_x = float(
+        geometry["max_x"]
+    )
+
+    min_y = float(
+        geometry["min_y"]
+    )
+
+    max_y = float(
+        geometry["max_y"]
+    )
+
+    x_coordinates = create_grid_axis(
+        min_x,
+        max_x,
+        x_spacing,
+    )
+
+    y_coordinates = create_grid_axis(
+        min_y,
+        max_y,
+        y_spacing,
+    )
+
+    x_labels = []
+
+    for index in range(
+        len(x_coordinates)
+    ):
+
+        x_labels.append(
+            chr(
+                65 + index
+            )
+        )
+
+    y_labels = []
+
+    for index in range(
+        len(y_coordinates)
+    ):
+
+        y_labels.append(
+            str(index + 1)
+        )
+
+    x_grids = []
+
+    for index, coordinate in enumerate(
+        x_coordinates
+    ):
+
+        x_grids.append(
+            {
+                "label": x_labels[index],
+                "coordinate": coordinate,
+                "axis": "X",
+            }
+        )
+
+    y_grids = []
+
+    for index, coordinate in enumerate(
+        y_coordinates
+    ):
+
+        y_grids.append(
+            {
+                "label": y_labels[index],
+                "coordinate": coordinate,
+                "axis": "Y",
+            }
+        )
+
+    intersections = []
+
+    for x_index, x_coordinate in enumerate(
+        x_coordinates
+    ):
+
+        for y_index, y_coordinate in enumerate(
+            y_coordinates
+        ):
+
+            intersections.append(
+                {
+                    "grid_id": (
+                        x_labels[x_index]
+                        + y_labels[y_index]
+                    ),
+                    "x_label": x_labels[x_index],
+                    "y_label": y_labels[y_index],
+                    "x": x_coordinate,
+                    "y": y_coordinate,
+                }
+            )
+
+    x_spacings = []
+
+    for index in range(
+        len(x_coordinates) - 1
+    ):
+
+        x_spacings.append(
+            round(
+                x_coordinates[index + 1]
+                - x_coordinates[index],
+                3,
+            )
+        )
+
+    y_spacings = []
+
+    for index in range(
+        len(y_coordinates) - 1
+    ):
+
+        y_spacings.append(
+            round(
+                y_coordinates[index + 1]
+                - y_coordinates[index],
+                3,
+            )
+        )
+
+    grid_model = {
+        "model_version": "BUILD 8",
+        "created_at": datetime.now().strftime(
+            "%Y-%m-%d %H:%M:%S"
+        ),
+        "project_name": structural_model[
+            "project_name"
+        ],
+        "method": "Preliminary geometry-based grid",
+        "input": {
+            "x_spacing": round(
+                x_spacing,
+                3,
+            ),
+            "y_spacing": round(
+                y_spacing,
+                3,
+            ),
+        },
+        "x_axis": x_grids,
+        "y_axis": y_grids,
+        "x_spacings": x_spacings,
+        "y_spacings": y_spacings,
+        "intersections": intersections,
+        "summary": {
+            "x_grid_count": len(
+                x_grids
+            ),
+            "y_grid_count": len(
+                y_grids
+            ),
+            "intersection_count": len(
+                intersections
+            ),
+        },
+        "status": "PROPOSED",
+    }
+
+    return grid_model
+
+
+# ============================================================
 # SIDEBAR
 # ============================================================
 
-st.sidebar.title("🏗️ RAZASTR")
+st.sidebar.title(
+    "🏗️ RAZASTR"
+)
 
 st.sidebar.caption(
     "Structural Engineering Automation Platform"
@@ -807,6 +1008,7 @@ page = st.sidebar.radio(
         "DXF Processing",
         "Architecture Detection",
         "Structural Building Model",
+        "Grid Engine",
         "Structural Design",
         "Calculations",
         "Engineer Review",
@@ -826,7 +1028,9 @@ current_project = get_current_project()
 # HEADER
 # ============================================================
 
-st.title("🏗️ RAZASTR")
+st.title(
+    "🏗️ RAZASTR"
+)
 
 st.caption(
     "Architecture → Structural Engineering → "
@@ -840,7 +1044,9 @@ st.caption(
 
 if page == "Dashboard":
 
-    st.subheader("Project Dashboard")
+    st.subheader(
+        "Project Dashboard"
+    )
 
     if current_project:
 
@@ -871,10 +1077,10 @@ if page == "Dashboard":
         )
 
         col4.metric(
-            "Structural Model",
+            "Grid",
             "Ready"
             if current_project.get(
-                "structural_model_created"
+                "grid_created"
             )
             else "Pending",
         )
@@ -1136,7 +1342,8 @@ elif page == "Material Database":
     )
 
     if st.button(
-        "Save Material Data"
+        "Save Material Data",
+        key="save_material_data",
     ):
 
         st.session_state.material_data = {
@@ -1223,7 +1430,8 @@ elif page == "Soil & Foundation":
     )
 
     if st.button(
-        "Save Soil Data"
+        "Save Soil Data",
+        key="save_soil_data",
     ):
 
         st.session_state.soil_data = {
@@ -1465,9 +1673,6 @@ elif page == "Architecture Detection":
             "elements from DXF."
         )
 
-        # IMPORTANT:
-        # Widget key is different from
-        # st.session_state.architecture_detection
         dxf_file = st.file_uploader(
             "Upload DXF",
             type=["dxf"],
@@ -1657,7 +1862,7 @@ elif page == "Structural Building Model":
                 )
 
                 st.success(
-                    "✅ STRUCTURAL BUILDING MODEL CREATED"
+                    "STRUCTURAL BUILDING MODEL CREATED"
                 )
 
             model = (
@@ -1685,30 +1890,22 @@ elif page == "Structural Building Model":
 
                 col2.metric(
                     "Floor Height",
-                    (
-                        str(
-                            model[
-                                "building"
-                            ][
-                                "floor_height_m"
-                            ]
-                        )
-                        + " m"
-                    ),
+                    str(
+                        model[
+                            "building"
+                        ]["floor_height_m"]
+                    ) + " m",
                 )
 
                 col3.metric(
                     "Total Height",
-                    (
-                        str(
-                            model[
-                                "building"
-                            ][
-                                "estimated_total_height_m"
-                            ]
-                        )
-                        + " m"
-                    ),
+                    str(
+                        model[
+                            "building"
+                        ][
+                            "estimated_total_height_m"
+                        ]
+                    ) + " m",
                 )
 
                 col4.metric(
@@ -1734,32 +1931,26 @@ elif page == "Structural Building Model":
 
                 col1.metric(
                     "Width",
-                    (
-                        str(
-                            geometry["width"]
-                        )
-                        + " drawing units"
-                    ),
+                    str(
+                        geometry["width"]
+                    )
+                    + " drawing units",
                 )
 
                 col2.metric(
                     "Depth",
-                    (
-                        str(
-                            geometry["depth"]
-                        )
-                        + " drawing units"
-                    ),
+                    str(
+                        geometry["depth"]
+                    )
+                    + " drawing units",
                 )
 
                 col3.metric(
                     "Bounding Area",
-                    (
-                        str(
-                            geometry["area"]
-                        )
-                        + " square units"
-                    ),
+                    str(
+                        geometry["area"]
+                    )
+                    + " square units",
                 )
 
                 st.caption(
@@ -1840,10 +2031,6 @@ elif page == "Structural Building Model":
 
                 st.divider()
 
-                st.subheader(
-                    "Structural Components"
-                )
-
                 structural = model[
                     "structural"
                 ]
@@ -1903,12 +2090,350 @@ elif page == "Structural Building Model":
                     "Grid Engine."
                 )
 
-                st.warning(
-                    "Engineering note: BUILD 7 creates "
-                    "a preliminary structured model. "
-                    "It does not constitute a final "
-                    "structural design or safety approval."
+
+# ============================================================
+# BUILD 8 GRID ENGINE
+# ============================================================
+
+elif page == "Grid Engine":
+
+    st.subheader(
+        "📐 BUILD 8 — Structural Grid Engine"
+    )
+
+    if not current_project:
+
+        st.warning(
+            "Please create/open a project first."
+        )
+
+    elif not st.session_state.structural_model:
+
+        st.warning(
+            "Structural Building Model is not available."
+        )
+
+        st.info(
+            "First complete BUILD 7."
+        )
+
+    else:
+
+        model = (
+            st.session_state.structural_model
+        )
+
+        geometry = model[
+            "geometry"
+        ]
+
+        st.success(
+            "Structural Building Model available."
+        )
+
+        st.subheader(
+            "Building Geometry"
+        )
+
+        col1, col2, col3, col4 = (
+            st.columns(4)
+        )
+
+        col1.metric(
+            "Min X",
+            geometry["min_x"],
+        )
+
+        col2.metric(
+            "Max X",
+            geometry["max_x"],
+        )
+
+        col3.metric(
+            "Min Y",
+            geometry["min_y"],
+        )
+
+        col4.metric(
+            "Max Y",
+            geometry["max_y"],
+        )
+
+        st.divider()
+
+        st.subheader(
+            "Grid Parameters"
+        )
+
+        st.caption(
+            "Enter preliminary grid spacing. "
+            "The final structural grid must be "
+            "reviewed by the engineer."
+        )
+
+        col1, col2 = st.columns(2)
+
+        with col1:
+
+            x_spacing = st.number_input(
+                "X Grid Spacing",
+                min_value=0.5,
+                max_value=100.0,
+                value=5.0,
+                step=0.5,
+                key="grid_x_spacing",
+            )
+
+        with col2:
+
+            y_spacing = st.number_input(
+                "Y Grid Spacing",
+                min_value=0.5,
+                max_value=100.0,
+                value=5.0,
+                step=0.5,
+                key="grid_y_spacing",
+            )
+
+        st.divider()
+
+        if st.button(
+            "📐 Generate Structural Grid",
+            key="generate_grid_button",
+        ):
+
+            with st.spinner(
+                "Generating preliminary structural grid..."
+            ):
+
+                grid = build_grid_model(
+                    model,
+                    x_spacing,
+                    y_spacing,
                 )
+
+            st.session_state.grid_model = grid
+
+            model[
+                "structural"
+            ]["grid"] = grid[
+                "intersections"
+            ]
+
+            model[
+                "status"
+            ]["grid"] = "PROPOSED"
+
+            current_project[
+                "grid_created"
+            ] = True
+
+            current_project[
+                "status"
+            ] = "Structural Grid Proposed"
+
+            st.success(
+                "STRUCTURAL GRID GENERATED"
+            )
+
+        grid = (
+            st.session_state.grid_model
+        )
+
+        if grid:
+
+            st.divider()
+
+            st.subheader(
+                "Grid Summary"
+            )
+
+            summary = grid[
+                "summary"
+            ]
+
+            col1, col2, col3 = (
+                st.columns(3)
+            )
+
+            col1.metric(
+                "X Grid Lines",
+                summary[
+                    "x_grid_count"
+                ],
+            )
+
+            col2.metric(
+                "Y Grid Lines",
+                summary[
+                    "y_grid_count"
+                ],
+            )
+
+            col3.metric(
+                "Grid Intersections",
+                summary[
+                    "intersection_count"
+                ],
+            )
+
+            st.divider()
+
+            st.subheader(
+                "X Axis Grid"
+            )
+
+            x_data = []
+
+            for item in grid[
+                "x_axis"
+            ]:
+
+                x_data.append(
+                    {
+                        "Grid": item[
+                            "label"
+                        ],
+                        "Coordinate": item[
+                            "coordinate"
+                        ],
+                    }
+                )
+
+            st.dataframe(
+                x_data,
+                use_container_width=True,
+                hide_index=True,
+            )
+
+            st.subheader(
+                "Y Axis Grid"
+            )
+
+            y_data = []
+
+            for item in grid[
+                "y_axis"
+            ]:
+
+                y_data.append(
+                    {
+                        "Grid": item[
+                            "label"
+                        ],
+                        "Coordinate": item[
+                            "coordinate"
+                        ],
+                    }
+                )
+
+            st.dataframe(
+                y_data,
+                use_container_width=True,
+                hide_index=True,
+            )
+
+            st.divider()
+
+            st.subheader(
+                "Grid Spacing"
+            )
+
+            col1, col2 = st.columns(2)
+
+            col1.write(
+                "**X Spacing:**"
+            )
+
+            col1.write(
+                grid[
+                    "x_spacings"
+                ]
+            )
+
+            col2.write(
+                "**Y Spacing:**"
+            )
+
+            col2.write(
+                grid[
+                    "y_spacings"
+                ]
+            )
+
+            st.divider()
+
+            st.subheader(
+                "Grid Intersections"
+            )
+
+            intersection_data = []
+
+            for item in grid[
+                "intersections"
+            ]:
+
+                intersection_data.append(
+                    {
+                        "Grid ID": item[
+                            "grid_id"
+                        ],
+                        "X Label": item[
+                            "x_label"
+                        ],
+                        "Y Label": item[
+                            "y_label"
+                        ],
+                        "X Coordinate": item[
+                            "x"
+                        ],
+                        "Y Coordinate": item[
+                            "y"
+                        ],
+                    }
+                )
+
+            st.dataframe(
+                intersection_data,
+                use_container_width=True,
+                hide_index=True,
+            )
+
+            st.divider()
+
+            st.subheader(
+                "Grid Status"
+            )
+
+            st.write(
+                "**Model Version:** "
+                + grid[
+                    "model_version"
+                ]
+            )
+
+            st.write(
+                "**Status:** "
+                + grid[
+                    "status"
+                ]
+            )
+
+            st.write(
+                "**Method:** "
+                + grid[
+                    "method"
+                ]
+            )
+
+            st.warning(
+                "ENGINEERING REVIEW REQUIRED: "
+                "This grid is a preliminary geometry-based "
+                "proposal. Column positions, architectural "
+                "constraints, spans, openings, seismic/wind "
+                "requirements and structural system must be "
+                "checked before approval."
+            )
 
 
 # ============================================================
@@ -1921,34 +2446,41 @@ elif page == "Structural Design":
         "Structural Design"
     )
 
-    st.info(
-        "Structural Design Engine will be built "
-        "after the Structural Building Model."
-    )
+    if st.session_state.grid_model:
 
-    st.write(
-        "BUILD 8 → Grid Engine"
-    )
+        st.success(
+            "BUILD 8 Grid Engine completed."
+        )
 
-    st.write(
-        "BUILD 9 → Column Engine"
-    )
+        st.write(
+            "Next:"
+        )
 
-    st.write(
-        "BUILD 10 → Beam Engine"
-    )
+        st.write(
+            "BUILD 9 → Column Engine"
+        )
 
-    st.write(
-        "BUILD 11 → Slab Engine"
-    )
+        st.write(
+            "BUILD 10 → Beam Engine"
+        )
 
-    st.write(
-        "BUILD 12 → Stair Engine"
-    )
+        st.write(
+            "BUILD 11 → Slab Engine"
+        )
 
-    st.write(
-        "BUILD 13 → Foundation Engine"
-    )
+        st.write(
+            "BUILD 12 → Stair Engine"
+        )
+
+        st.write(
+            "BUILD 13 → Foundation Engine"
+        )
+
+    else:
+
+        st.info(
+            "Complete BUILD 8 Grid Engine first."
+        )
 
 
 # ============================================================
@@ -1964,7 +2496,7 @@ elif page == "Calculations":
     st.info(
         "Load analysis and structural design "
         "checks will be developed after the "
-        "structural model."
+        "structural component engines."
     )
 
 
@@ -1979,8 +2511,7 @@ elif page == "Engineer Review":
     )
 
     st.info(
-        "Automated proposals require qualified "
-        "engineer review and approval."
+        "RAZASTR follows:"
     )
 
     st.write(
@@ -1992,7 +2523,7 @@ elif page == "Engineer Review":
     )
 
     st.write(
-        "Structural Model"
+        "Architecture Detection"
     )
 
     st.write(
@@ -2000,7 +2531,15 @@ elif page == "Engineer Review":
     )
 
     st.write(
-        "Engineering Proposal"
+        "Structural Building Model"
+    )
+
+    st.write(
+        "↓"
+    )
+
+    st.write(
+        "Grid Proposal"
     )
 
     st.write(
@@ -2019,6 +2558,12 @@ elif page == "Engineer Review":
         "Engineer Approval"
     )
 
+    st.warning(
+        "No automated structural proposal should "
+        "be treated as final construction design "
+        "without qualified structural engineer review."
+    )
+
 
 # ============================================================
 # REPORTS & DRAWINGS
@@ -2032,7 +2577,7 @@ elif page == "Reports & Drawings":
 
     st.info(
         "Final Structural Drawings, BBS, BOQ, PDF "
-        "and DXF generation will be added later."
+        "and DXF generation will be added in later builds."
     )
 
 
@@ -2043,9 +2588,9 @@ elif page == "Reports & Drawings":
 st.sidebar.divider()
 
 st.sidebar.caption(
-    "RAZASTR BUILD 7"
+    "RAZASTR BUILD 8"
 )
 
 st.sidebar.caption(
-    "Structural Building Model Engine"
+    "Structural Grid Engine"
 )

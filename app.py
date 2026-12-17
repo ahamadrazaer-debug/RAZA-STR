@@ -37,8 +37,8 @@ if "architecture_files" not in st.session_state:
 if "dxf_analysis" not in st.session_state:
     st.session_state.dxf_analysis = None
 
-if "architecture_detection_upload" not in st.session_state:
-    st.session_state.architecture_detection_upload = None
+if "architecture_detection" not in st.session_state:
+    st.session_state.architecture_detection = None
 
 if "structural_model" not in st.session_state:
     st.session_state.structural_model = None
@@ -155,9 +155,7 @@ def detect_architecture_elements(uploaded_file):
             ),
         }
 
-    temp_path = save_uploaded_dxf(
-        uploaded_file
-    )
+    temp_path = save_uploaded_dxf(uploaded_file)
 
     if not temp_path:
 
@@ -191,10 +189,6 @@ def detect_architecture_elements(uploaded_file):
             layer = get_entity_layer(entity)
 
             layers.add(layer)
-
-            # ------------------------------------------------
-            # LINE
-            # ------------------------------------------------
 
             if entity_type == "LINE":
 
@@ -232,10 +226,6 @@ def detect_architecture_elements(uploaded_file):
 
                 except Exception:
                     pass
-
-            # ------------------------------------------------
-            # POLYLINE
-            # ------------------------------------------------
 
             elif entity_type in [
                 "LWPOLYLINE",
@@ -291,10 +281,6 @@ def detect_architecture_elements(uploaded_file):
                 except Exception:
                     pass
 
-            # ------------------------------------------------
-            # CIRCLE
-            # ------------------------------------------------
-
             elif entity_type == "CIRCLE":
 
                 try:
@@ -316,10 +302,6 @@ def detect_architecture_elements(uploaded_file):
 
                 except Exception:
                     pass
-
-            # ------------------------------------------------
-            # TEXT / MTEXT
-            # ------------------------------------------------
 
             elif entity_type in [
                 "TEXT",
@@ -400,10 +382,6 @@ def detect_architecture_elements(uploaded_file):
                             text_record
                         )
 
-            # ------------------------------------------------
-            # DIMENSION
-            # ------------------------------------------------
-
             elif entity_type in [
                 "DIMENSION",
                 "LEADER",
@@ -416,10 +394,6 @@ def detect_architecture_elements(uploaded_file):
                         "type": entity_type,
                     }
                 )
-
-        # ====================================================
-        # LAYER DETECTION
-        # ====================================================
 
         for layer_name in layers:
 
@@ -515,10 +489,6 @@ def detect_architecture_elements(uploaded_file):
                         ),
                     }
                 )
-
-        # ====================================================
-        # ENTITY COUNTS
-        # ====================================================
 
         entity_counts = {}
 
@@ -1395,7 +1365,7 @@ elif page == "DXF Processing":
         dxf_file = st.file_uploader(
             "Upload DXF for Processing",
             type=["dxf"],
-            key="dxf_processing",
+            key="dxf_processing_upload",
         )
 
         if dxf_file:
@@ -1495,16 +1465,20 @@ elif page == "Architecture Detection":
             "elements from DXF."
         )
 
+        # IMPORTANT:
+        # Widget key is different from
+        # st.session_state.architecture_detection
         dxf_file = st.file_uploader(
             "Upload DXF",
             type=["dxf"],
-            key="architecture_detection",
+            key="architecture_detection_upload",
         )
 
         if dxf_file:
 
             if st.button(
-                "Detect Architecture Elements"
+                "Detect Architecture Elements",
+                key="detect_architecture_elements_button",
             ):
 
                 with st.spinner(
@@ -1654,12 +1628,9 @@ elif page == "Structural Building Model":
 
             st.divider()
 
-            # ------------------------------------------------
-            # BUILD MODEL
-            # ------------------------------------------------
-
             if st.button(
-                "🏗️ Generate Structural Building Model"
+                "🏗️ Generate Structural Building Model",
+                key="generate_structural_model_button",
             ):
 
                 with st.spinner(
@@ -1749,10 +1720,6 @@ elif page == "Structural Building Model":
 
                 st.divider()
 
-                # ------------------------------------------------
-                # GEOMETRY
-                # ------------------------------------------------
-
                 st.subheader(
                     "📐 Building Geometry"
                 )
@@ -1802,10 +1769,6 @@ elif page == "Structural Building Model":
                 )
 
                 st.divider()
-
-                # ------------------------------------------------
-                # ARCHITECTURE MODEL
-                # ------------------------------------------------
 
                 st.subheader(
                     "🏠 Architecture Model"
@@ -1859,10 +1822,6 @@ elif page == "Structural Building Model":
                 )
 
                 st.divider()
-
-                # ------------------------------------------------
-                # STRUCTURAL MODEL STATUS
-                # ------------------------------------------------
 
                 st.subheader(
                     "🔧 Structural Model Status"

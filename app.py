@@ -3,8 +3,8 @@ from datetime import datetime
 
 
 # ============================================================
-# RAZASTR - BUILD 2
-# Structural Engineering Automation Platform
+# RAZASTR - BUILD 3
+# Material + Soil/Foundation Database
 # ============================================================
 
 st.set_page_config(
@@ -25,6 +25,12 @@ if "projects" not in st.session_state:
 if "current_project" not in st.session_state:
     st.session_state.current_project = None
 
+if "material_data" not in st.session_state:
+    st.session_state.material_data = {}
+
+if "soil_data" not in st.session_state:
+    st.session_state.soil_data = {}
+
 
 # ============================================================
 # HELPER FUNCTIONS
@@ -32,6 +38,7 @@ if "current_project" not in st.session_state:
 
 def get_current_project():
     """Return the currently selected project."""
+
     project_id = st.session_state.current_project
 
     if project_id is None:
@@ -54,8 +61,8 @@ def create_project(
 ):
     """Create and store a new project."""
 
-    project_id = (
-        datetime.now().strftime("%Y%m%d%H%M%S")
+    project_id = datetime.now().strftime(
+        "%Y%m%d%H%M%S%f"
     )
 
     project = {
@@ -75,6 +82,52 @@ def create_project(
 
     st.session_state.projects.append(project)
     st.session_state.current_project = project_id
+
+
+def save_material_data(
+    project_id,
+    concrete_grade,
+    rebar_grade,
+    structural_steel_grade,
+    cement_type,
+    density,
+):
+    """Save material information for the active project."""
+
+    st.session_state.material_data[project_id] = {
+        "concrete_grade": concrete_grade,
+        "rebar_grade": rebar_grade,
+        "structural_steel_grade": structural_steel_grade,
+        "cement_type": cement_type,
+        "density": density,
+        "updated_at": datetime.now().strftime(
+            "%d-%m-%Y %H:%M"
+        ),
+    }
+
+
+def save_soil_data(
+    project_id,
+    soil_type,
+    sbc,
+    foundation_type,
+    water_table,
+    friction_angle,
+    cohesion,
+):
+    """Save soil and foundation information."""
+
+    st.session_state.soil_data[project_id] = {
+        "soil_type": soil_type,
+        "sbc": sbc,
+        "foundation_type": foundation_type,
+        "water_table": water_table,
+        "friction_angle": friction_angle,
+        "cohesion": cohesion,
+        "updated_at": datetime.now().strftime(
+            "%d-%m-%Y %H:%M"
+        ),
+    }
 
 
 # ============================================================
@@ -102,7 +155,9 @@ st.divider()
 
 st.sidebar.title("🏗️ RAZASTR")
 
-st.sidebar.caption("Structural Engineering Platform")
+st.sidebar.caption(
+    "Structural Engineering Platform"
+)
 
 st.sidebar.divider()
 
@@ -112,6 +167,8 @@ page = st.sidebar.radio(
         "Dashboard",
         "New Project",
         "Projects",
+        "Material Database",
+        "Soil & Foundation",
         "Architecture Plan",
         "Structural Design",
         "Calculations",
@@ -127,8 +184,8 @@ current_project = get_current_project()
 if current_project:
 
     st.sidebar.success(
-        f"Current Project\n\n"
-        f"{current_project['name']}"
+        "Current Project\n\n"
+        + current_project["name"]
     )
 
 else:
@@ -140,7 +197,7 @@ else:
 st.sidebar.divider()
 
 st.sidebar.caption(
-    "RAZASTR BUILD 2"
+    "RAZASTR BUILD 3"
 )
 
 
@@ -186,14 +243,14 @@ if page == "Dashboard":
 
     with col3:
         st.metric(
-            "Structural Designs",
-            0,
+            "Material Profiles",
+            len(st.session_state.material_data),
         )
 
     with col4:
         st.metric(
-            "Approved Designs",
-            0,
+            "Soil Profiles",
+            len(st.session_state.soil_data),
         )
 
     st.divider()
@@ -239,8 +296,8 @@ if page == "Dashboard":
             )
 
         st.success(
-            f"Project Status: "
-            f"{current_project['status']}"
+            "Project Status: "
+            + current_project["status"]
         )
 
     else:
@@ -258,10 +315,6 @@ if page == "Dashboard":
 elif page == "New Project":
 
     st.header("➕ Create New Project")
-
-    st.write(
-        "Enter the basic information of the building project."
-    )
 
     with st.form("new_project_form"):
 
@@ -339,10 +392,6 @@ elif page == "New Project":
                 "Project created successfully!"
             )
 
-            st.info(
-                "The new project is now the active project."
-            )
-
 
 # ============================================================
 # PROJECTS
@@ -356,8 +405,7 @@ elif page == "Projects":
 
         st.info(
             "No projects found. "
-            "Create your first project from "
-            "'New Project'."
+            "Create your first project."
         )
 
     else:
@@ -367,9 +415,7 @@ elif page == "Projects":
             f"{len(st.session_state.projects)}"
         )
 
-        for index, project in enumerate(
-            st.session_state.projects
-        ):
+        for project in st.session_state.projects:
 
             with st.container(border=True):
 
@@ -384,31 +430,37 @@ elif page == "Projects":
                     )
 
                     st.write(
-                        f"Client: "
-                        f"{project['client'] or 'Not specified'}"
+                        "Client: "
+                        + (
+                            project["client"]
+                            or "Not specified"
+                        )
                     )
 
                     st.write(
-                        f"Location: "
-                        f"{project['location'] or 'Not specified'}"
+                        "Location: "
+                        + (
+                            project["location"]
+                            or "Not specified"
+                        )
                     )
 
                 with col2:
 
                     st.write(
-                        f"**Type**\n"
+                        f"**Type:** "
                         f"{project['building_type']}"
                     )
 
                     st.write(
-                        f"**Floors**\n"
+                        f"**Floors:** "
                         f"{project['floors']}"
                     )
 
                 with col3:
 
                     st.write(
-                        f"**Status**\n"
+                        f"**Status:** "
                         f"{project['status']}"
                     )
 
@@ -434,6 +486,429 @@ elif page == "Projects":
 
 
 # ============================================================
+# MATERIAL DATABASE
+# ============================================================
+
+elif page == "Material Database":
+
+    st.header("🧱 Material Database")
+
+    if not current_project:
+
+        st.warning(
+            "Please create or select a project first."
+        )
+
+    else:
+
+        project_id = current_project["id"]
+
+        st.success(
+            "Active Project: "
+            + current_project["name"]
+        )
+
+        st.divider()
+
+        existing = st.session_state.material_data.get(
+            project_id,
+            {},
+        )
+
+        st.subheader("Concrete")
+
+        concrete_grades = [
+            "M20",
+            "M25",
+            "M30",
+            "M35",
+            "M40",
+            "M45",
+            "M50",
+        ]
+
+        concrete_default = existing.get(
+            "concrete_grade",
+            "M25",
+        )
+
+        concrete_grade = st.selectbox(
+            "Concrete Grade",
+            concrete_grades,
+            index=concrete_grades.index(
+                concrete_default
+            ),
+        )
+
+        st.divider()
+
+        st.subheader("Reinforcement Steel")
+
+        rebar_grades = [
+            "Fe415",
+            "Fe500",
+            "Fe500D",
+            "Fe550",
+            "Fe550D",
+        ]
+
+        rebar_default = existing.get(
+            "rebar_grade",
+            "Fe500D",
+        )
+
+        rebar_grade = st.selectbox(
+            "Rebar Grade",
+            rebar_grades,
+            index=rebar_grades.index(
+                rebar_default
+            ),
+        )
+
+        st.divider()
+
+        st.subheader("Structural Steel")
+
+        steel_grades = [
+            "E250",
+            "E350",
+            "E410",
+            "Other",
+        ]
+
+        steel_default = existing.get(
+            "structural_steel_grade",
+            "E250",
+        )
+
+        steel_grade = st.selectbox(
+            "Structural Steel Grade",
+            steel_grades,
+            index=steel_grades.index(
+                steel_default
+            ),
+        )
+
+        st.divider()
+
+        st.subheader("Cement")
+
+        cement_types = [
+            "OPC",
+            "PPC",
+            "PSC",
+            "Other",
+        ]
+
+        cement_default = existing.get(
+            "cement_type",
+            "OPC",
+        )
+
+        cement_type = st.selectbox(
+            "Cement Type",
+            cement_types,
+            index=cement_types.index(
+                cement_default
+            ),
+        )
+
+        st.divider()
+
+        st.subheader("Unit Weight")
+
+        density = st.number_input(
+            "Concrete Unit Weight (kN/m³)",
+            min_value=10.0,
+            max_value=30.0,
+            value=float(
+                existing.get(
+                    "density",
+                    25.0,
+                )
+            ),
+            step=0.5,
+        )
+
+        if st.button(
+            "💾 Save Material Profile"
+        ):
+
+            save_material_data(
+                project_id,
+                concrete_grade,
+                rebar_grade,
+                steel_grade,
+                cement_type,
+                density,
+            )
+
+            st.success(
+                "Material profile saved successfully."
+            )
+
+        if project_id in st.session_state.material_data:
+
+            st.divider()
+
+            st.subheader("Saved Material Profile")
+
+            data = st.session_state.material_data[
+                project_id
+            ]
+
+            col1, col2 = st.columns(2)
+
+            with col1:
+
+                st.write(
+                    "**Concrete:** "
+                    + data["concrete_grade"]
+                )
+
+                st.write(
+                    "**Rebar:** "
+                    + data["rebar_grade"]
+                )
+
+                st.write(
+                    "**Structural Steel:** "
+                    + data["structural_steel_grade"]
+                )
+
+            with col2:
+
+                st.write(
+                    "**Cement:** "
+                    + data["cement_type"]
+                )
+
+                st.write(
+                    "**Concrete Unit Weight:** "
+                    f"{data['density']} kN/m³"
+                )
+
+                st.write(
+                    "**Updated:** "
+                    + data["updated_at"]
+                )
+
+        st.warning(
+            "These values are project inputs only. "
+            "Design calculations will be implemented "
+            "in later builds."
+        )
+
+
+# ============================================================
+# SOIL & FOUNDATION
+# ============================================================
+
+elif page == "Soil & Foundation":
+
+    st.header("🌍 Soil & Foundation Database")
+
+    if not current_project:
+
+        st.warning(
+            "Please create or select a project first."
+        )
+
+    else:
+
+        project_id = current_project["id"]
+
+        st.success(
+            "Active Project: "
+            + current_project["name"]
+        )
+
+        existing = st.session_state.soil_data.get(
+            project_id,
+            {},
+        )
+
+        st.divider()
+
+        st.subheader("Soil Information")
+
+        soil_types = [
+            "Rock",
+            "Gravel",
+            "Sand",
+            "Silty Soil",
+            "Clay",
+            "Black Cotton Soil",
+            "Filled Soil",
+            "Other",
+        ]
+
+        soil_default = existing.get(
+            "soil_type",
+            "Sand",
+        )
+
+        soil_type = st.selectbox(
+            "Soil Type",
+            soil_types,
+            index=soil_types.index(
+                soil_default
+            ),
+        )
+
+        sbc = st.number_input(
+            "Safe Bearing Capacity - SBC (kN/m²)",
+            min_value=20.0,
+            max_value=1000.0,
+            value=float(
+                existing.get(
+                    "sbc",
+                    150.0,
+                )
+            ),
+            step=5.0,
+        )
+
+        water_table = st.number_input(
+            "Ground Water Table Depth (m)",
+            min_value=0.0,
+            max_value=100.0,
+            value=float(
+                existing.get(
+                    "water_table",
+                    5.0,
+                )
+            ),
+            step=0.5,
+        )
+
+        friction_angle = st.number_input(
+            "Approx. Friction Angle φ (degrees)",
+            min_value=0.0,
+            max_value=45.0,
+            value=float(
+                existing.get(
+                    "friction_angle",
+                    30.0,
+                )
+            ),
+            step=1.0,
+        )
+
+        cohesion = st.number_input(
+            "Cohesion c (kN/m²)",
+            min_value=0.0,
+            max_value=500.0,
+            value=float(
+                existing.get(
+                    "cohesion",
+                    0.0,
+                )
+            ),
+            step=5.0,
+        )
+
+        st.divider()
+
+        st.subheader("Foundation System")
+
+        foundation_types = [
+            "Isolated Footing",
+            "Combined Footing",
+            "Strip Footing",
+            "Raft Foundation",
+            "Pile Foundation",
+            "To Be Determined",
+        ]
+
+        foundation_default = existing.get(
+            "foundation_type",
+            "To Be Determined",
+        )
+
+        foundation_type = st.selectbox(
+            "Proposed Foundation Type",
+            foundation_types,
+            index=foundation_types.index(
+                foundation_default
+            ),
+        )
+
+        if st.button(
+            "💾 Save Soil & Foundation Profile"
+        ):
+
+            save_soil_data(
+                project_id,
+                soil_type,
+                sbc,
+                foundation_type,
+                water_table,
+                friction_angle,
+                cohesion,
+            )
+
+            st.success(
+                "Soil & foundation profile saved successfully."
+            )
+
+        if project_id in st.session_state.soil_data:
+
+            st.divider()
+
+            st.subheader(
+                "Saved Soil & Foundation Profile"
+            )
+
+            data = st.session_state.soil_data[
+                project_id
+            ]
+
+            col1, col2 = st.columns(2)
+
+            with col1:
+
+                st.write(
+                    "**Soil Type:** "
+                    + data["soil_type"]
+                )
+
+                st.write(
+                    "**SBC:** "
+                    f"{data['sbc']} kN/m²"
+                )
+
+                st.write(
+                    "**Water Table:** "
+                    f"{data['water_table']} m"
+                )
+
+            with col2:
+
+                st.write(
+                    "**Friction Angle:** "
+                    f"{data['friction_angle']}°"
+                )
+
+                st.write(
+                    "**Cohesion:** "
+                    f"{data['cohesion']} kN/m²"
+                )
+
+                st.write(
+                    "**Foundation:** "
+                    + data["foundation_type"]
+                )
+
+        st.warning(
+            "SBC and soil parameters must come from "
+            "appropriate geotechnical/site investigation "
+            "data for real structural design. "
+            "Default values are placeholders only."
+        )
+
+
+# ============================================================
 # ARCHITECTURE PLAN
 # ============================================================
 
@@ -450,19 +925,14 @@ elif page == "Architecture Plan":
     else:
 
         st.success(
-            f"Active Project: "
-            f"{current_project['name']}"
-        )
-
-        st.divider()
-
-        st.subheader(
-            "Architecture Plan Module"
+            "Active Project: "
+            + current_project["name"]
         )
 
         st.info(
-            "Architecture plan upload will be activated "
-            "in the upcoming build."
+            "Architecture plan upload and automatic "
+            "plan understanding will be activated "
+            "in the upcoming builds."
         )
 
         st.markdown(
@@ -474,7 +944,7 @@ elif page == "Architecture Plan":
             - DXF
             - CAD drawing
 
-            ### Planned Plan Understanding
+            ### Planned Analysis
 
             - Walls
             - Rooms
@@ -489,7 +959,7 @@ elif page == "Architecture Plan":
         )
 
         st.warning(
-            "BUILD 2: Plan processing is not active yet."
+            "BUILD 3: Architecture processing is not active yet."
         )
 
 
@@ -510,8 +980,8 @@ elif page == "Structural Design":
     else:
 
         st.success(
-            f"Active Project: "
-            f"{current_project['name']}"
+            "Active Project: "
+            + current_project["name"]
         )
 
         st.info(
@@ -554,8 +1024,8 @@ elif page == "Calculations":
     else:
 
         st.success(
-            f"Active Project: "
-            f"{current_project['name']}"
+            "Active Project: "
+            + current_project["name"]
         )
 
         st.info(
@@ -601,8 +1071,8 @@ elif page == "Engineer Review":
     else:
 
         st.success(
-            f"Active Project: "
-            f"{current_project['name']}"
+            "Active Project: "
+            + current_project["name"]
         )
 
         col1, col2, col3 = st.columns(3)
@@ -619,8 +1089,9 @@ elif page == "Engineer Review":
         st.divider()
 
         st.info(
-            "Engineer approval workflow will be activated "
-            "after structural calculations are available."
+            "Engineer review and approval will be activated "
+            "after structural design and calculation modules "
+            "are available."
         )
 
         st.button(
@@ -646,13 +1117,14 @@ elif page == "Reports & Drawings":
     else:
 
         st.success(
-            f"Active Project: "
-            f"{current_project['name']}"
+            "Active Project: "
+            + current_project["name"]
         )
 
         st.info(
-            "Drawing and report generation will be "
-            "activated in future builds."
+            "Final structural drawings, BBS, BOQ, "
+            "PDF and DXF generation will be added "
+            "in later builds."
         )
 
         outputs = [
@@ -687,6 +1159,6 @@ elif page == "Reports & Drawings":
 st.divider()
 
 st.caption(
-    "RAZASTR • BUILD 2 • "
-    "Structural Engineering Automation Platform"
+    "RAZASTR • BUILD 3 • "
+    "Material + Soil/Foundation Database"
 )

@@ -1,6 +1,7 @@
 import streamlit as st
 from datetime import datetime
-import io
+import tempfile
+import os
 
 # ============================================================
 # RAZASTR - BUILD 5
@@ -33,10 +34,11 @@ if "architecture_files" not in st.session_state:
     st.session_state.architecture_files = []
 
 if "dxf_analysis" not in st.session_state:
-    st.session_state.dxf_analysis = {}
+    st.session_state.dxf_analysis = None
+
 
 # ============================================================
-# HELPERS
+# HELPER FUNCTIONS
 # ============================================================
 
 def get_current_project():
@@ -70,50 +72,53 @@ def create_project(
         "status": "Project Created",
         "architecture_uploaded": False,
         "dxf_processed": False,
-        "created_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "created_at": datetime.now().strftime(
+            "%Y-%m-%d %H:%M:%S"
+        ),
     }
 
     st.session_state.projects.append(project)
     st.session_state.current_project = name
 
 
-def analyze_dxf_basic(uploaded_file):
+def process_dxf(uploaded_file):
     """
-    Basic DXF analysis.
-
-    Uses ezdxf when available.
-    If ezdxf is unavailable, the app gives a clear message
-    instead of crashing.
+    Reads the uploaded DXF using ezdxf.
     """
-
-    result = {
-        "success": False,
-        "file_name": uploaded_file.name,
-        "file_size": uploaded_file.size,
-        "layers": [],
-        "entity_counts": {},
-        "total_entities": 0,
-        "modelspace_entities": 0,
-        "message": "",
-    }
 
     try:
         import ezdxf
     except ImportError:
-        result["message"] = (
-            "DXF processing library is not installed. "
-            "Add 'ezdxf' to requirements.txt and redeploy."
-        )
-        return result
+        return {
+            "success": False,
+            "error": (
+                "ezdxf library is not installed. "
+                "Please check requirements.txt."
+            ),
+        }
+
+    temp_path = None
 
     try:
+        # ----------------------------------------------------
+        # Save uploaded DXF temporarily
+        # ----------------------------------------------------
+
         file_bytes = uploaded_file.getvalue()
 
-        dxf_stream = io.StringIO(
-            file_bytes.decode("utf-8", errors="ignore")
-        )
+        with tempfile.NamedTemporaryFile(
+            delete=False,
+            suffix=".dxf",
+        ) as temp_file:
 
-        doc = ezdxf.read(dxf_stream)
+            temp_file.write(file_bytes)
+            temp_path = temp_file.name
+
+        # ----------------------------------------------------
+        # Read DXF
+        # ----------------------------------------------------
+
+        doc = ezdxf.readfile(temp_path)
 
         modelspace = doc.modelspace()
 
@@ -126,7 +131,7 @@ def analyze_dxf_basic(uploaded_file):
         for layer in doc.layers:
             layers.append(layer.dxf.name)
 
-        result["layers"] = sorted(layers)
+        layers = sorted(layers)
 
         # ----------------------------------------------------
         # Entity counts
@@ -134,38 +139,84 @@ def analyze_dxf_basic(uploaded_file):
 
         entity_counts = {}
 
+        total_entities = 0
+
         for entity in modelspace:
+
             entity_type = entity.dxftype()
 
             if entity_type not in entity_counts:
                 entity_counts[entity_type] = 0
 
             entity_counts[entity_type] += 1
+            total_entities += 1
 
-        result["entity_counts"] = dict(
-            sorted(
-                entity_counts.items(),
-                key=lambda item: item[0],
+        # ----------------------------------------------------
+        # Basic geometry information
+        # ----------------------------------------------------
+
+        geometry_entities = [
+            "LINE",
+            "LWPOLYLINE",
+            "POLYLINE",
+            "CIRCLE",
+            "ARC",
+            "ELLIPSE",
+            "SPLINE",
+        ]
+
+        geometry_count = 0
+
+        for entity_type in geometry_entities:
+
+            geometry_count += entity_counts.get(
+                entity_type,
+                0,
             )
+
+        # ----------------------------------------------------
+        # Text entities
+        # ----------------------------------------------------
+
+        text_count = (
+            entity_counts.get("TEXT", 0)
+            + entity_counts.get("MTEXT", 0)
         )
 
-        result["total_entities"] = sum(entity_counts.values())
-        result["modelspace_entities"] = len(modelspace)
+        # ----------------------------------------------------
+        # Result
+        # ----------------------------------------------------
 
-        result["success"] = True
-
-        result["message"] = (
-            "DXF successfully read and basic geometry structure extracted."
-        )
+        result = {
+            "success": True,
+            "file_name": uploaded_file.name,
+            "file_size": uploaded_file.size,
+            "layers": layers,
+            "entity_counts": dict(
+                sorted(entity_counts.items())
+            ),
+            "total_entities": total_entities,
+            "geometry_count": geometry_count,
+            "text_count": text_count,
+        }
 
         return result
 
-    except Exception as exc:
-        result["message"] = (
-            "DXF could not be processed: "
-            + str(exc)
-        )
-        return result
+    except Exception as error:
+
+        return {
+            "success": False,
+            "error": str(error),
+        }
+
+    finally:
+
+        if temp_path and os.path.exists(temp_path):
+
+            try:
+                os.remove(temp_path)
+            except Exception:
+                pass
 
 
 # ============================================================
@@ -195,6 +246,14 @@ page = st.sidebar.radio(
     ],
 )
 
+
+# ============================================================
+# CURRENT PROJECT
+# ============================================================
+
+current_project = get_current_project()
+
+
 # ============================================================
 # HEADER
 # ============================================================
@@ -206,7 +265,6 @@ st.caption(
     "Design → Review → Drawings"
 )
 
-current_project = get_current_project()
 
 # ============================================================
 # DASHBOARD
@@ -240,15 +298,15 @@ if page == "Dashboard":
         )
 
         col4.metric(
-            "DXF Analysis",
-            "Done"
+            "DXF Status",
+            "Processed"
             if current_project.get("dxf_processed")
             else "Pending",
         )
 
         st.divider()
 
-        st.subheader("Current Project Status")
+        st.subheader("Current Project")
 
         st.write(
             f"**Project:** {current_project['name']}"
@@ -272,7 +330,7 @@ if page == "Dashboard":
         )
 
         st.write(
-            f"**Typical Floor Height:** "
+            f"**Floor Height:** "
             f"{current_project['floor_height']} m"
         )
 
@@ -280,21 +338,13 @@ if page == "Dashboard":
             f"**Status:** {current_project['status']}"
         )
 
-        st.divider()
-
-        st.info(
-            "Current pipeline: "
-            "Project → Architecture Upload → "
-            "DXF Processing → Element Detection → "
-            "Structural Model"
-        )
-
     else:
 
         st.info(
             "No active project. "
-            "Create a project from 'New Project'."
+            "Create a project from New Project."
         )
+
 
 # ============================================================
 # NEW PROJECT
@@ -370,8 +420,9 @@ elif page == "New Project":
                 )
 
                 st.success(
-                    f"Project '{project_name}' created successfully."
+                    f"Project '{project_name}' created."
                 )
+
 
 # ============================================================
 # PROJECTS
@@ -423,6 +474,7 @@ elif page == "Projects":
                     st.success(
                         "Project opened."
                     )
+
 
 # ============================================================
 # MATERIAL DATABASE
@@ -497,6 +549,7 @@ elif page == "Material Database":
         st.success(
             "Material data saved."
         )
+
 
 # ============================================================
 # SOIL & FOUNDATION
@@ -581,6 +634,7 @@ elif page == "Soil & Foundation":
             "Soil and foundation data saved."
         )
 
+
 # ============================================================
 # ARCHITECTURE PLAN
 # ============================================================
@@ -611,35 +665,40 @@ elif page == "Architecture Plan":
                 "jpeg",
                 "dxf",
             ],
-            accept_multiple_files=False,
         )
 
         if uploaded_file:
 
-            file_exists = any(
-                item["name"] == uploaded_file.name
-                for item in st.session_state.architecture_files
-            )
+            file_record = {
+                "name": uploaded_file.name,
+                "size": uploaded_file.size,
+                "type": uploaded_file.type,
+                "uploaded_at": datetime.now().strftime(
+                    "%Y-%m-%d %H:%M:%S"
+                ),
+            }
 
-            if not file_exists:
+            existing = False
 
-                file_record = {
-                    "name": uploaded_file.name,
-                    "size": uploaded_file.size,
-                    "type": uploaded_file.type,
-                    "uploaded_at": datetime.now().strftime(
-                        "%Y-%m-%d %H:%M:%S"
-                    ),
-                }
+            for item in st.session_state.architecture_files:
+
+                if item["name"] == uploaded_file.name:
+                    existing = True
+                    break
+
+            if not existing:
 
                 st.session_state.architecture_files.append(
                     file_record
                 )
 
-            current_project["architecture_uploaded"] = True
-            current_project["status"] = (
-                "Architecture Plan Uploaded"
-            )
+            current_project[
+                "architecture_uploaded"
+            ] = True
+
+            current_project[
+                "status"
+            ] = "Architecture Plan Uploaded"
 
             st.success(
                 "UPLOAD COMPLETE"
@@ -654,35 +713,39 @@ elif page == "Architecture Plan":
                 f"{uploaded_file.size / 1024:.2f} KB"
             )
 
-            if uploaded_file.type in [
-                "image/png",
-                "image/jpeg",
+            extension = (
+                uploaded_file.name
+                .lower()
+                .split(".")[-1]
+            )
+
+            if extension in [
+                "png",
+                "jpg",
+                "jpeg",
             ]:
 
                 st.image(
                     uploaded_file,
-                    caption="Architecture Plan Preview",
+                    caption="Architecture Plan",
                     use_container_width=True,
                 )
 
-            elif uploaded_file.name.lower().endswith(
-                ".pdf"
-            ):
+            elif extension == "pdf":
 
                 st.info(
                     "PDF uploaded successfully. "
-                    "PDF geometry extraction will be "
-                    "added in the processing pipeline."
+                    "PDF geometry extraction will be added "
+                    "in the next processing stages."
                 )
 
-            elif uploaded_file.name.lower().endswith(
-                ".dxf"
-            ):
+            elif extension == "dxf":
 
                 st.info(
                     "DXF uploaded successfully. "
-                    "Go to 'DXF Processing' to analyze it."
+                    "Go to DXF Processing."
                 )
+
 
 # ============================================================
 # DXF PROCESSING
@@ -690,19 +753,12 @@ elif page == "Architecture Plan":
 
 elif page == "DXF Processing":
 
-    st.subheader("DXF Processing Engine")
+    st.subheader("🔍 DXF Processing Engine")
 
     if not current_project:
 
         st.warning(
             "Please create/open a project first."
-        )
-
-    elif not st.session_state.architecture_files:
-
-        st.info(
-            "No architecture file found. "
-            "Upload a DXF from 'Architecture Plan'."
         )
 
     else:
@@ -712,185 +768,150 @@ elif page == "DXF Processing":
             f"{current_project['name']}"
         )
 
-        dxf_files = [
-            item
-            for item in st.session_state.architecture_files
-            if item["name"].lower().endswith(".dxf")
-        ]
+        st.info(
+            "BUILD 5: DXF structure analysis. "
+            "Architecture elements will be detected "
+            "in the next build."
+        )
 
-        if not dxf_files:
+        dxf_file = st.file_uploader(
+            "Upload DXF for Processing",
+            type=["dxf"],
+            key="dxf_processor",
+        )
 
-            st.info(
-                "No DXF file is currently uploaded."
+        if dxf_file:
+
+            st.success(
+                f"DXF selected: {dxf_file.name}"
             )
 
-        else:
+            if st.button(
+                "⚙️ Process DXF",
+                key="process_dxf",
+            ):
 
-            st.write("### Uploaded DXF")
+                with st.spinner(
+                    "Reading and analyzing DXF..."
+                ):
 
-            for file_record in dxf_files:
+                    result = process_dxf(
+                        dxf_file
+                    )
 
-                st.write(
-                    f"📐 {file_record['name']}"
-                )
+                if result["success"]:
 
-                st.write(
-                    f"Size: "
-                    f"{file_record['size'] / 1024:.2f} KB"
+                    st.session_state.dxf_analysis = (
+                        result
+                    )
+
+                    current_project[
+                        "dxf_processed"
+                    ] = True
+
+                    current_project[
+                        "status"
+                    ] = "DXF Processed"
+
+                    st.success(
+                        "✅ DXF PROCESSING COMPLETE"
+                    )
+
+                else:
+
+                    st.error(
+                        "DXF processing failed."
+                    )
+
+                    st.code(
+                        result["error"]
+                    )
+
+        # ----------------------------------------------------
+        # SHOW RESULT
+        # ----------------------------------------------------
+
+        result = st.session_state.dxf_analysis
+
+        if result and result.get("success"):
+
+            st.divider()
+
+            st.subheader(
+                "DXF Analysis Summary"
+            )
+
+            col1, col2, col3, col4 = st.columns(4)
+
+            col1.metric(
+                "Layers",
+                len(result["layers"]),
+            )
+
+            col2.metric(
+                "Total Entities",
+                result["total_entities"],
+            )
+
+            col3.metric(
+                "Geometry",
+                result["geometry_count"],
+            )
+
+            col4.metric(
+                "Text",
+                result["text_count"],
+            )
+
+            st.divider()
+
+            st.subheader(
+                "Entity Types"
+            )
+
+            if result["entity_counts"]:
+
+                for entity_type, count in (
+                    result["entity_counts"].items()
+                ):
+
+                    st.write(
+                        f"**{entity_type}:** {count}"
+                    )
+
+            else:
+
+                st.info(
+                    "No entities detected."
                 )
 
             st.divider()
 
-            st.info(
-                "BUILD 5 reads the DXF structure. "
-                "It does not yet decide structural columns "
-                "or beams."
+            st.subheader(
+                "DXF Layers"
             )
 
-            process_button = st.button(
-                "🔍 Analyze DXF"
+            if result["layers"]:
+
+                for layer_name in result["layers"]:
+
+                    st.write(
+                        f"• {layer_name}"
+                    )
+
+            else:
+
+                st.info(
+                    "No layers detected."
+                )
+
+            st.divider()
+
+            st.success(
+                "DXF data is ready for "
+                "Architecture Element Detection."
             )
 
-            if process_button:
-
-                # ------------------------------------------------
-                # Streamlit file uploader is not persistent
-                # across pages. Ask user to re-upload for
-                # processing if raw file is not available.
-                # ------------------------------------------------
-
-                st.warning(
-                    "Please upload the DXF again below "
-                    "for processing in this session."
-                )
-
-            processing_file = st.file_uploader(
-                "Upload DXF for Processing",
-                type=["dxf"],
-                key="dxf_processing_uploader",
-            )
-
-            if processing_file:
-
-                if st.button(
-                    "⚙️ Process DXF",
-                    key="process_dxf_button",
-                ):
-
-                    with st.spinner(
-                        "Reading DXF structure..."
-                    ):
-
-                        analysis = analyze_dxf_basic(
-                            processing_file
-                        )
-
-                    st.session_state.dxf_analysis = analysis
-
-                    if analysis["success"]:
-
-                        current_project[
-                            "dxf_processed"
-                        ] = True
-
-                        current_project[
-                            "status"
-                        ] = "DXF Processed"
-
-                        st.success(
-                            "DXF PROCESSING COMPLETE"
-                        )
-
-                    else:
-
-                        st.error(
-                            analysis["message"]
-                        )
-
-            # ----------------------------------------------------
-            # SHOW ANALYSIS
-            # ----------------------------------------------------
-
-            analysis = st.session_state.dxf_analysis
-
-            if analysis.get("success"):
-
-                st.divider()
-
-                st.subheader(
-                    "DXF Analysis Result"
-                )
-
-                col1, col2, col3 = st.columns(3)
-
-                col1.metric(
-                    "Layers",
-                    len(analysis["layers"]),
-                )
-
-                col2.metric(
-                    "Total Entities",
-                    analysis["total_entities"],
-                )
-
-                col3.metric(
-                    "Modelspace Entities",
-                    analysis["modelspace_entities"],
-                )
-
-                st.divider()
-
-                st.subheader(
-                    "Entity Summary"
-                )
-
-                if analysis["entity_counts"]:
-
-                    for entity_type, count in (
-                        analysis["entity_counts"].items()
-                    ):
-
-                        st.write(
-                            f"**{entity_type}:** {count}"
-                        )
-
-                else:
-
-                    st.info(
-                        "No modelspace entities detected."
-                    )
-
-                st.divider()
-
-                st.subheader(
-                    "DXF Layers"
-                )
-
-                if analysis["layers"]:
-
-                    layer_text = "\n".join(
-                        [
-                            f"- {layer}"
-                            for layer in analysis["layers"]
-                        ]
-                    )
-
-                    st.markdown(
-                        layer_text
-                    )
-
-                else:
-
-                    st.info(
-                        "No layers detected."
-                    )
-
-                st.divider()
-
-                st.success(
-                    "DXF data is ready for the next "
-                    "Architecture Element Detection stage."
-                )
 
 # ============================================================
 # STRUCTURAL DESIGN
@@ -933,6 +954,7 @@ elif page == "Structural Design":
         "6. Foundation Engine"
     )
 
+
 # ============================================================
 # CALCULATIONS
 # ============================================================
@@ -946,6 +968,7 @@ elif page == "Calculations":
         "code checks will be added in later builds."
     )
 
+
 # ============================================================
 # ENGINEER REVIEW
 # ============================================================
@@ -955,19 +978,15 @@ elif page == "Engineer Review":
     st.subheader("Engineer Review")
 
     st.info(
-        "AI-generated/proposed structural information "
-        "will require engineer review and approval "
-        "before final drawings."
-    )
-
-    st.write(
-        "Approval workflow:"
+        "Structural proposals will require "
+        "engineer review and approval."
     )
 
     st.write(
         "AI Proposal → Engineer Review → "
         "Engineer Approval → Final Output"
     )
+
 
 # ============================================================
 # REPORTS & DRAWINGS
@@ -978,10 +997,11 @@ elif page == "Reports & Drawings":
     st.subheader("Reports & Drawings")
 
     st.info(
-        "Final PDF, DXF, BBS, BOQ and structural "
-        "drawing generation will be enabled after "
-        "the structural design pipeline is complete."
+        "Final Structural Drawings, BBS, BOQ, PDF "
+        "and DXF generation will be added after "
+        "the design engine is developed."
     )
+
 
 # ============================================================
 # FOOTER

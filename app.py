@@ -1,19 +1,17 @@
 import streamlit as st
 from datetime import datetime
-
+import io
 
 # ============================================================
-# RAZASTR - BUILD 4
-# Architecture Plan Upload Engine
+# RAZASTR - BUILD 5
+# DXF PROCESSING ENGINE
 # ============================================================
 
 st.set_page_config(
     page_title="RAZASTR",
     page_icon="🏗️",
     layout="wide",
-    initial_sidebar_state="expanded",
 )
-
 
 # ============================================================
 # SESSION STATE
@@ -32,23 +30,23 @@ if "soil_data" not in st.session_state:
     st.session_state.soil_data = {}
 
 if "architecture_files" not in st.session_state:
-    st.session_state.architecture_files = {}
+    st.session_state.architecture_files = []
 
+if "dxf_analysis" not in st.session_state:
+    st.session_state.dxf_analysis = {}
 
 # ============================================================
-# HELPER FUNCTIONS
+# HELPERS
 # ============================================================
 
 def get_current_project():
-    """Return the currently selected project."""
+    project_name = st.session_state.current_project
 
-    project_id = st.session_state.current_project
-
-    if project_id is None:
+    if not project_name:
         return None
 
     for project in st.session_state.projects:
-        if project["id"] == project_id:
+        if project["name"] == project_name:
             return project
 
     return None
@@ -62,94 +60,112 @@ def create_project(
     floors,
     floor_height,
 ):
-    """Create and store a new project."""
-
-    project_id = datetime.now().strftime(
-        "%Y%m%d%H%M%S%f"
-    )
-
     project = {
-        "id": project_id,
         "name": name,
         "client": client,
         "location": location,
         "building_type": building_type,
         "floors": floors,
         "floor_height": floor_height,
-        "status": "Created",
+        "status": "Project Created",
         "architecture_uploaded": False,
-        "created_at": datetime.now().strftime(
-            "%d-%m-%Y %H:%M"
-        ),
+        "dxf_processed": False,
+        "created_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
     }
 
     st.session_state.projects.append(project)
-    st.session_state.current_project = project_id
+    st.session_state.current_project = name
 
 
-def save_material_data(
-    project_id,
-    concrete_grade,
-    rebar_grade,
-    structural_steel_grade,
-    cement_type,
-    density,
-):
-    """Save material information."""
+def analyze_dxf_basic(uploaded_file):
+    """
+    Basic DXF analysis.
 
-    st.session_state.material_data[project_id] = {
-        "concrete_grade": concrete_grade,
-        "rebar_grade": rebar_grade,
-        "structural_steel_grade": structural_steel_grade,
-        "cement_type": cement_type,
-        "density": density,
-        "updated_at": datetime.now().strftime(
-            "%d-%m-%Y %H:%M"
-        ),
+    Uses ezdxf when available.
+    If ezdxf is unavailable, the app gives a clear message
+    instead of crashing.
+    """
+
+    result = {
+        "success": False,
+        "file_name": uploaded_file.name,
+        "file_size": uploaded_file.size,
+        "layers": [],
+        "entity_counts": {},
+        "total_entities": 0,
+        "modelspace_entities": 0,
+        "message": "",
     }
 
+    try:
+        import ezdxf
+    except ImportError:
+        result["message"] = (
+            "DXF processing library is not installed. "
+            "Add 'ezdxf' to requirements.txt and redeploy."
+        )
+        return result
 
-def save_soil_data(
-    project_id,
-    soil_type,
-    sbc,
-    foundation_type,
-    water_table,
-    friction_angle,
-    cohesion,
-):
-    """Save soil and foundation information."""
+    try:
+        file_bytes = uploaded_file.getvalue()
 
-    st.session_state.soil_data[project_id] = {
-        "soil_type": soil_type,
-        "sbc": sbc,
-        "foundation_type": foundation_type,
-        "water_table": water_table,
-        "friction_angle": friction_angle,
-        "cohesion": cohesion,
-        "updated_at": datetime.now().strftime(
-            "%d-%m-%Y %H:%M"
-        ),
-    }
+        dxf_stream = io.StringIO(
+            file_bytes.decode("utf-8", errors="ignore")
+        )
 
+        doc = ezdxf.read(dxf_stream)
 
-# ============================================================
-# HEADER
-# ============================================================
+        modelspace = doc.modelspace()
 
-st.title("🏗️ RAZASTR")
+        # ----------------------------------------------------
+        # Layers
+        # ----------------------------------------------------
 
-st.subheader(
-    "Structural Engineering Automation Platform"
-)
+        layers = []
 
-st.caption(
-    "Architecture Plan → Structural Design → "
-    "Engineering Checks → Engineer Approval → "
-    "Final Drawings"
-)
+        for layer in doc.layers:
+            layers.append(layer.dxf.name)
 
-st.divider()
+        result["layers"] = sorted(layers)
+
+        # ----------------------------------------------------
+        # Entity counts
+        # ----------------------------------------------------
+
+        entity_counts = {}
+
+        for entity in modelspace:
+            entity_type = entity.dxftype()
+
+            if entity_type not in entity_counts:
+                entity_counts[entity_type] = 0
+
+            entity_counts[entity_type] += 1
+
+        result["entity_counts"] = dict(
+            sorted(
+                entity_counts.items(),
+                key=lambda item: item[0],
+            )
+        )
+
+        result["total_entities"] = sum(entity_counts.values())
+        result["modelspace_entities"] = len(modelspace)
+
+        result["success"] = True
+
+        result["message"] = (
+            "DXF successfully read and basic geometry structure extracted."
+        )
+
+        return result
+
+    except Exception as exc:
+        result["message"] = (
+            "DXF could not be processed: "
+            + str(exc)
+        )
+        return result
 
 
 # ============================================================
@@ -159,10 +175,8 @@ st.divider()
 st.sidebar.title("🏗️ RAZASTR")
 
 st.sidebar.caption(
-    "Structural Engineering Platform"
+    "Structural Engineering Automation Platform"
 )
-
-st.sidebar.divider()
 
 page = st.sidebar.radio(
     "Navigation",
@@ -173,6 +187,7 @@ page = st.sidebar.radio(
         "Material Database",
         "Soil & Foundation",
         "Architecture Plan",
+        "DXF Processing",
         "Structural Design",
         "Calculations",
         "Engineer Review",
@@ -180,29 +195,18 @@ page = st.sidebar.radio(
     ],
 )
 
-st.sidebar.divider()
+# ============================================================
+# HEADER
+# ============================================================
 
-current_project = get_current_project()
+st.title("🏗️ RAZASTR")
 
-if current_project:
-
-    st.sidebar.success(
-        "Current Project\n\n"
-        + current_project["name"]
-    )
-
-else:
-
-    st.sidebar.info(
-        "No project selected."
-    )
-
-st.sidebar.divider()
-
-st.sidebar.caption(
-    "RAZASTR BUILD 4"
+st.caption(
+    "Architecture → Structural Engineering → "
+    "Design → Review → Drawings"
 )
 
+current_project = get_current_project()
 
 # ============================================================
 # DASHBOARD
@@ -210,106 +214,87 @@ st.sidebar.caption(
 
 if page == "Dashboard":
 
-    st.header("📊 Dashboard")
-
-    st.markdown(
-        """
-        ## Welcome to RAZASTR 👷‍♂️
-
-        RAZASTR is being developed to automate the
-        structural engineering workflow from an
-        architectural plan to final structural documents.
-        """
-    )
-
-    st.divider()
-
-    col1, col2, col3, col4 = st.columns(4)
-
-    with col1:
-        st.metric(
-            "Total Projects",
-            len(st.session_state.projects),
-        )
-
-    with col2:
-        architecture_count = sum(
-            1
-            for project in st.session_state.projects
-            if project["architecture_uploaded"]
-        )
-
-        st.metric(
-            "Architecture Plans",
-            architecture_count,
-        )
-
-    with col3:
-        st.metric(
-            "Material Profiles",
-            len(st.session_state.material_data),
-        )
-
-    with col4:
-        st.metric(
-            "Soil Profiles",
-            len(st.session_state.soil_data),
-        )
-
-    st.divider()
+    st.subheader("Project Dashboard")
 
     if current_project:
 
-        st.subheader("Current Project")
-
-        col1, col2 = st.columns(2)
-
-        with col1:
-
-            st.write(
-                f"**Project:** "
-                f"{current_project['name']}"
-            )
-
-            st.write(
-                f"**Client:** "
-                f"{current_project['client'] or 'Not specified'}"
-            )
-
-            st.write(
-                f"**Location:** "
-                f"{current_project['location'] or 'Not specified'}"
-            )
-
-        with col2:
-
-            st.write(
-                f"**Building Type:** "
-                f"{current_project['building_type']}"
-            )
-
-            st.write(
-                f"**Floors:** "
-                f"{current_project['floors']}"
-            )
-
-            st.write(
-                f"**Floor Height:** "
-                f"{current_project['floor_height']} m"
-            )
-
         st.success(
-            "Project Status: "
-            + current_project["status"]
+            f"Active Project: {current_project['name']}"
+        )
+
+        col1, col2, col3, col4 = st.columns(4)
+
+        col1.metric(
+            "Projects",
+            len(st.session_state.projects),
+        )
+
+        col2.metric(
+            "Floors",
+            current_project["floors"],
+        )
+
+        col3.metric(
+            "Architecture Files",
+            len(st.session_state.architecture_files),
+        )
+
+        col4.metric(
+            "DXF Analysis",
+            "Done"
+            if current_project.get("dxf_processed")
+            else "Pending",
+        )
+
+        st.divider()
+
+        st.subheader("Current Project Status")
+
+        st.write(
+            f"**Project:** {current_project['name']}"
+        )
+
+        st.write(
+            f"**Client:** {current_project['client']}"
+        )
+
+        st.write(
+            f"**Location:** {current_project['location']}"
+        )
+
+        st.write(
+            f"**Building Type:** "
+            f"{current_project['building_type']}"
+        )
+
+        st.write(
+            f"**Floors:** {current_project['floors']}"
+        )
+
+        st.write(
+            f"**Typical Floor Height:** "
+            f"{current_project['floor_height']} m"
+        )
+
+        st.write(
+            f"**Status:** {current_project['status']}"
+        )
+
+        st.divider()
+
+        st.info(
+            "Current pipeline: "
+            "Project → Architecture Upload → "
+            "DXF Processing → Element Detection → "
+            "Structural Model"
         )
 
     else:
 
         st.info(
-            "No project selected. "
+            "No active project. "
             "Create a project from 'New Project'."
         )
-
 
 # ============================================================
 # NEW PROJECT
@@ -317,27 +302,20 @@ if page == "Dashboard":
 
 elif page == "New Project":
 
-    st.header("➕ Create New Project")
+    st.subheader("Create New Project")
 
     with st.form("new_project_form"):
 
         project_name = st.text_input(
-            "Project Name *",
-            placeholder=(
-                "Example: G+2 Residential Building"
-            ),
+            "Project Name"
         )
 
         client_name = st.text_input(
-            "Client Name",
-            placeholder="Enter client name",
+            "Client Name"
         )
 
         location = st.text_input(
-            "Project Location",
-            placeholder=(
-                "Example: Varanasi, Uttar Pradesh"
-            ),
+            "Project Location"
         )
 
         building_type = st.selectbox(
@@ -345,14 +323,14 @@ elif page == "New Project":
             [
                 "Residential",
                 "Commercial",
-                "Industrial",
                 "Institutional",
+                "Industrial",
                 "Mixed Use",
                 "Other",
             ],
         )
 
-        number_of_floors = st.number_input(
+        floors = st.number_input(
             "Number of Floors",
             min_value=1,
             max_value=100,
@@ -369,32 +347,31 @@ elif page == "New Project":
         )
 
         submitted = st.form_submit_button(
-            "🏗️ Create Project"
+            "Create Project"
         )
 
-    if submitted:
+        if submitted:
 
-        if not project_name.strip():
+            if not project_name.strip():
 
-            st.error(
-                "Please enter a Project Name."
-            )
+                st.error(
+                    "Project Name is required."
+                )
 
-        else:
+            else:
 
-            create_project(
-                project_name.strip(),
-                client_name.strip(),
-                location.strip(),
-                building_type,
-                int(number_of_floors),
-                float(floor_height),
-            )
+                create_project(
+                    project_name.strip(),
+                    client_name.strip(),
+                    location.strip(),
+                    building_type,
+                    floors,
+                    floor_height,
+                )
 
-            st.success(
-                "Project created successfully!"
-            )
-
+                st.success(
+                    f"Project '{project_name}' created successfully."
+                )
 
 # ============================================================
 # PROJECTS
@@ -402,91 +379,50 @@ elif page == "New Project":
 
 elif page == "Projects":
 
-    st.header("📁 Project Manager")
+    st.subheader("Projects")
 
     if not st.session_state.projects:
 
         st.info(
-            "No projects found. "
-            "Create your first project."
+            "No projects available."
         )
 
     else:
-
-        st.subheader(
-            f"Total Projects: "
-            f"{len(st.session_state.projects)}"
-        )
 
         for project in st.session_state.projects:
 
             with st.container(border=True):
 
-                col1, col2, col3 = st.columns(
-                    [4, 2, 2]
+                st.write(
+                    f"### {project['name']}"
                 )
 
-                with col1:
+                col1, col2, col3 = st.columns(3)
 
-                    st.markdown(
-                        f"### {project['name']}"
+                col1.write(
+                    f"**Client:** {project['client']}"
+                )
+
+                col2.write(
+                    f"**Location:** {project['location']}"
+                )
+
+                col3.write(
+                    f"**Status:** {project['status']}"
+                )
+
+                if st.button(
+                    "Open Project",
+                    key="open_" + project["name"],
+                ):
+
+                    st.session_state.current_project = (
+                        project["name"]
                     )
 
-                    st.write(
-                        "Client: "
-                        + (
-                            project["client"]
-                            or "Not specified"
-                        )
+                    st.success(
+                        "Project opened."
                     )
-
-                    st.write(
-                        "Location: "
-                        + (
-                            project["location"]
-                            or "Not specified"
-                        )
-                    )
-
-                with col2:
-
-                    st.write(
-                        f"**Type:** "
-                        f"{project['building_type']}"
-                    )
-
-                    st.write(
-                        f"**Floors:** "
-                        f"{project['floors']}"
-                    )
-
-                with col3:
-
-                    st.write(
-                        f"**Status:** "
-                        f"{project['status']}"
-                    )
-
-                    if (
-                        st.session_state.current_project
-                        == project["id"]
-                    ):
-
-                        st.success("ACTIVE")
-
-                    else:
-
-                        if st.button(
-                            "Open Project",
-                            key=f"open_{project['id']}",
-                        ):
-
-                            st.session_state.current_project = (
-                                project["id"]
-                            )
-
-                            st.rerun()
-
 
 # ============================================================
 # MATERIAL DATABASE
@@ -494,29 +430,11 @@ elif page == "Projects":
 
 elif page == "Material Database":
 
-    st.header("🧱 Material Database")
+    st.subheader("Material Database")
 
-    if not current_project:
-
-        st.warning(
-            "Please create or select a project first."
-        )
-
-    else:
-
-        project_id = current_project["id"]
-
-        st.success(
-            "Active Project: "
-            + current_project["name"]
-        )
-
-        existing = st.session_state.material_data.get(
-            project_id,
-            {},
-        )
-
-        concrete_grades = [
+    concrete_grade = st.selectbox(
+        "Concrete Grade",
+        [
             "M20",
             "M25",
             "M30",
@@ -524,160 +442,61 @@ elif page == "Material Database":
             "M40",
             "M45",
             "M50",
-        ]
+        ],
+    )
 
-        concrete_default = existing.get(
-            "concrete_grade",
-            "M25",
-        )
-
-        concrete_grade = st.selectbox(
-            "Concrete Grade",
-            concrete_grades,
-            index=concrete_grades.index(
-                concrete_default
-            ),
-        )
-
-        rebar_grades = [
+    rebar_grade = st.selectbox(
+        "Rebar Grade",
+        [
             "Fe415",
             "Fe500",
             "Fe500D",
             "Fe550",
             "Fe550D",
-        ]
+        ],
+    )
 
-        rebar_default = existing.get(
-            "rebar_grade",
-            "Fe500D",
-        )
-
-        rebar_grade = st.selectbox(
-            "Rebar Grade",
-            rebar_grades,
-            index=rebar_grades.index(
-                rebar_default
-            ),
-        )
-
-        steel_grades = [
+    steel_grade = st.selectbox(
+        "Structural Steel Grade",
+        [
             "E250",
             "E350",
             "E410",
             "Other",
-        ]
+        ],
+    )
 
-        steel_default = existing.get(
-            "structural_steel_grade",
-            "E250",
-        )
-
-        steel_grade = st.selectbox(
-            "Structural Steel Grade",
-            steel_grades,
-            index=steel_grades.index(
-                steel_default
-            ),
-        )
-
-        cement_types = [
+    cement_type = st.selectbox(
+        "Cement Type",
+        [
             "OPC",
             "PPC",
             "PSC",
             "Other",
-        ]
+        ],
+    )
 
-        cement_default = existing.get(
-            "cement_type",
-            "OPC",
+    concrete_unit_weight = st.number_input(
+        "Concrete Unit Weight (kN/m³)",
+        min_value=15.0,
+        max_value=30.0,
+        value=25.0,
+        step=0.5,
+    )
+
+    if st.button("Save Material Data"):
+
+        st.session_state.material_data = {
+            "concrete": concrete_grade,
+            "rebar": rebar_grade,
+            "steel": steel_grade,
+            "cement": cement_type,
+            "unit_weight": concrete_unit_weight,
+        }
+
+        st.success(
+            "Material data saved."
         )
-
-        cement_type = st.selectbox(
-            "Cement Type",
-            cement_types,
-            index=cement_types.index(
-                cement_default
-            ),
-        )
-
-        density = st.number_input(
-            "Concrete Unit Weight (kN/m³)",
-            min_value=10.0,
-            max_value=30.0,
-            value=float(
-                existing.get(
-                    "density",
-                    25.0,
-                )
-            ),
-            step=0.5,
-        )
-
-        if st.button(
-            "💾 Save Material Profile"
-        ):
-
-            save_material_data(
-                project_id,
-                concrete_grade,
-                rebar_grade,
-                steel_grade,
-                cement_type,
-                density,
-            )
-
-            st.success(
-                "Material profile saved successfully."
-            )
-
-        if project_id in st.session_state.material_data:
-
-            st.divider()
-
-            data = st.session_state.material_data[
-                project_id
-            ]
-
-            st.subheader(
-                "Saved Material Profile"
-            )
-
-            col1, col2 = st.columns(2)
-
-            with col1:
-
-                st.write(
-                    "**Concrete:** "
-                    + data["concrete_grade"]
-                )
-
-                st.write(
-                    "**Rebar:** "
-                    + data["rebar_grade"]
-                )
-
-                st.write(
-                    "**Structural Steel:** "
-                    + data["structural_steel_grade"]
-                )
-
-            with col2:
-
-                st.write(
-                    "**Cement:** "
-                    + data["cement_type"]
-                )
-
-                st.write(
-                    "**Concrete Unit Weight:** "
-                    f"{data['density']} kN/m³"
-                )
-
-                st.write(
-                    "**Updated:** "
-                    + data["updated_at"]
-                )
-
 
 # ============================================================
 # SOIL & FOUNDATION
@@ -685,192 +504,82 @@ elif page == "Material Database":
 
 elif page == "Soil & Foundation":
 
-    st.header("🌍 Soil & Foundation Database")
+    st.subheader("Soil & Foundation Database")
 
-    if not current_project:
-
-        st.warning(
-            "Please create or select a project first."
-        )
-
-    else:
-
-        project_id = current_project["id"]
-
-        st.success(
-            "Active Project: "
-            + current_project["name"]
-        )
-
-        existing = st.session_state.soil_data.get(
-            project_id,
-            {},
-        )
-
-        soil_types = [
+    soil_type = st.selectbox(
+        "Soil Type",
+        [
+            "Unknown",
+            "Dense Sand",
+            "Medium Dense Sand",
+            "Loose Sand",
+            "Hard Clay",
+            "Medium Clay",
+            "Soft Clay",
             "Rock",
-            "Gravel",
-            "Sand",
-            "Silty Soil",
-            "Clay",
-            "Black Cotton Soil",
-            "Filled Soil",
+            "Fill Soil",
             "Other",
-        ]
+        ],
+    )
 
-        soil_default = existing.get(
-            "soil_type",
-            "Sand",
-        )
+    sbc = st.number_input(
+        "Allowable SBC (kN/m²)",
+        min_value=0.0,
+        max_value=2000.0,
+        value=150.0,
+        step=10.0,
+    )
 
-        soil_type = st.selectbox(
-            "Soil Type",
-            soil_types,
-            index=soil_types.index(
-                soil_default
-            ),
-        )
+    groundwater = st.number_input(
+        "Groundwater Depth (m)",
+        min_value=0.0,
+        max_value=100.0,
+        value=5.0,
+        step=0.5,
+    )
 
-        sbc = st.number_input(
-            "Safe Bearing Capacity - SBC (kN/m²)",
-            min_value=20.0,
-            max_value=1000.0,
-            value=float(
-                existing.get(
-                    "sbc",
-                    150.0,
-                )
-            ),
-            step=5.0,
-        )
+    friction_angle = st.number_input(
+        "Friction Angle φ (degrees)",
+        min_value=0.0,
+        max_value=50.0,
+        value=30.0,
+        step=1.0,
+    )
 
-        water_table = st.number_input(
-            "Ground Water Table Depth (m)",
-            min_value=0.0,
-            max_value=100.0,
-            value=float(
-                existing.get(
-                    "water_table",
-                    5.0,
-                )
-            ),
-            step=0.5,
-        )
+    cohesion = st.number_input(
+        "Cohesion c (kN/m²)",
+        min_value=0.0,
+        max_value=500.0,
+        value=0.0,
+        step=5.0,
+    )
 
-        friction_angle = st.number_input(
-            "Approx. Friction Angle φ (degrees)",
-            min_value=0.0,
-            max_value=45.0,
-            value=float(
-                existing.get(
-                    "friction_angle",
-                    30.0,
-                )
-            ),
-            step=1.0,
-        )
-
-        cohesion = st.number_input(
-            "Cohesion c (kN/m²)",
-            min_value=0.0,
-            max_value=500.0,
-            value=float(
-                existing.get(
-                    "cohesion",
-                    0.0,
-                )
-            ),
-            step=5.0,
-        )
-
-        foundation_types = [
+    foundation_type = st.selectbox(
+        "Proposed Foundation Type",
+        [
+            "Not Selected",
             "Isolated Footing",
             "Combined Footing",
             "Strip Footing",
             "Raft Foundation",
             "Pile Foundation",
-            "To Be Determined",
-        ]
+        ],
+    )
 
-        foundation_default = existing.get(
-            "foundation_type",
-            "To Be Determined",
+    if st.button("Save Soil Data"):
+
+        st.session_state.soil_data = {
+            "soil_type": soil_type,
+            "sbc": sbc,
+            "groundwater": groundwater,
+            "friction_angle": friction_angle,
+            "cohesion": cohesion,
+            "foundation_type": foundation_type,
+        }
+
+        st.success(
+            "Soil and foundation data saved."
         )
-
-        foundation_type = st.selectbox(
-            "Proposed Foundation Type",
-            foundation_types,
-            index=foundation_types.index(
-                foundation_default
-            ),
-        )
-
-        if st.button(
-            "💾 Save Soil & Foundation Profile"
-        ):
-
-            save_soil_data(
-                project_id,
-                soil_type,
-                sbc,
-                foundation_type,
-                water_table,
-                friction_angle,
-                cohesion,
-            )
-
-            st.success(
-                "Soil & foundation profile saved successfully."
-            )
-
-        if project_id in st.session_state.soil_data:
-
-            st.divider()
-
-            data = st.session_state.soil_data[
-                project_id
-            ]
-
-            st.subheader(
-                "Saved Soil & Foundation Profile"
-            )
-
-            col1, col2 = st.columns(2)
-
-            with col1:
-
-                st.write(
-                    "**Soil Type:** "
-                    + data["soil_type"]
-                )
-
-                st.write(
-                    "**SBC:** "
-                    f"{data['sbc']} kN/m²"
-                )
-
-                st.write(
-                    "**Water Table:** "
-                    f"{data['water_table']} m"
-                )
-
-            with col2:
-
-                st.write(
-                    "**Friction Angle:** "
-                    f"{data['friction_angle']}°"
-                )
-
-                st.write(
-                    "**Cohesion:** "
-                    f"{data['cohesion']} kN/m²"
-                )
-
-                st.write(
-                    "**Foundation:** "
-                    + data["foundation_type"]
-                )
-
 
 # ============================================================
 # ARCHITECTURE PLAN
@@ -878,31 +587,19 @@ elif page == "Soil & Foundation":
 
 elif page == "Architecture Plan":
 
-    st.header("📐 Architecture Plan")
+    st.subheader("Architecture Plan Upload")
 
     if not current_project:
 
         st.warning(
-            "Please create or select a project first."
+            "Please create/open a project first."
         )
 
     else:
 
-        project_id = current_project["id"]
-
-        st.success(
-            "Active Project: "
-            + current_project["name"]
-        )
-
-        st.divider()
-
-        st.subheader(
-            "1. Upload Architecture Plan"
-        )
-
         st.write(
-            "Upload the architectural drawing for this project."
+            f"**Active Project:** "
+            f"{current_project['name']}"
         )
 
         uploaded_file = st.file_uploader(
@@ -917,21 +614,27 @@ elif page == "Architecture Plan":
             accept_multiple_files=False,
         )
 
-        if uploaded_file is not None:
+        if uploaded_file:
 
-            file_name = uploaded_file.name
-            file_size = uploaded_file.size
+            file_exists = any(
+                item["name"] == uploaded_file.name
+                for item in st.session_state.architecture_files
+            )
 
-            st.session_state.architecture_files[
-                project_id
-            ] = {
-                "name": file_name,
-                "size": file_size,
-                "type": uploaded_file.type,
-                "uploaded_at": datetime.now().strftime(
-                    "%d-%m-%Y %H:%M"
-                ),
-            }
+            if not file_exists:
+
+                file_record = {
+                    "name": uploaded_file.name,
+                    "size": uploaded_file.size,
+                    "type": uploaded_file.type,
+                    "uploaded_at": datetime.now().strftime(
+                        "%Y-%m-%d %H:%M:%S"
+                    ),
+                }
+
+                st.session_state.architecture_files.append(
+                    file_record
+                )
 
             current_project["architecture_uploaded"] = True
             current_project["status"] = (
@@ -939,128 +642,255 @@ elif page == "Architecture Plan":
             )
 
             st.success(
-                "Architecture plan uploaded successfully."
-            )
-
-            st.divider()
-
-            st.subheader(
-                "Uploaded File Information"
-            )
-
-            col1, col2, col3 = st.columns(3)
-
-            with col1:
-
-                st.write(
-                    f"**File:** {file_name}"
-                )
-
-            with col2:
-
-                st.write(
-                    f"**Size:** "
-                    f"{file_size / 1024:.1f} KB"
-                )
-
-            with col3:
-
-                st.write(
-                    f"**Type:** "
-                    f"{uploaded_file.type or 'Unknown'}"
-                )
-
-            st.divider()
-
-            # ------------------------------------------------
-            # IMAGE PREVIEW
-            # ------------------------------------------------
-
-            file_extension = (
-                file_name.lower().split(".")[-1]
-            )
-
-            if file_extension in [
-                "png",
-                "jpg",
-                "jpeg",
-            ]:
-
-                st.subheader(
-                    "Architecture Plan Preview"
-                )
-
-                st.image(
-                    uploaded_file,
-                    caption=file_name,
-                    use_container_width=True,
-                )
-
-            elif file_extension == "pdf":
-
-                st.info(
-                    "PDF uploaded successfully. "
-                    "PDF visual extraction will be added "
-                    "in the plan-analysis engine."
-                )
-
-            elif file_extension == "dxf":
-
-                st.info(
-                    "DXF uploaded successfully. "
-                    "CAD entity extraction will be added "
-                    "in the DXF analysis engine."
-                )
-
-            st.divider()
-
-            st.subheader(
-                "2. Plan Analysis Status"
-            )
-
-            st.info(
                 "UPLOAD COMPLETE"
             )
 
-            st.warning(
-                "Automatic architecture understanding is "
-                "not active yet. The next development stage "
-                "will extract walls, rooms, dimensions, "
-                "doors, windows, stairs and other plan elements."
+            st.write(
+                f"**File:** {uploaded_file.name}"
+            )
+
+            st.write(
+                f"**Size:** "
+                f"{uploaded_file.size / 1024:.2f} KB"
+            )
+
+            if uploaded_file.type in [
+                "image/png",
+                "image/jpeg",
+            ]:
+
+                st.image(
+                    uploaded_file,
+                    caption="Architecture Plan Preview",
+                    use_container_width=True,
+                )
+
+            elif uploaded_file.name.lower().endswith(
+                ".pdf"
+            ):
+
+                st.info(
+                    "PDF uploaded successfully. "
+                    "PDF geometry extraction will be "
+                    "added in the processing pipeline."
+                )
+
+            elif uploaded_file.name.lower().endswith(
+                ".dxf"
+            ):
+
+                st.info(
+                    "DXF uploaded successfully. "
+                    "Go to 'DXF Processing' to analyze it."
+                )
+
+# ============================================================
+# DXF PROCESSING
+# ============================================================
+
+elif page == "DXF Processing":
+
+    st.subheader("DXF Processing Engine")
+
+    if not current_project:
+
+        st.warning(
+            "Please create/open a project first."
+        )
+
+    elif not st.session_state.architecture_files:
+
+        st.info(
+            "No architecture file found. "
+            "Upload a DXF from 'Architecture Plan'."
+        )
+
+    else:
+
+        st.write(
+            f"**Active Project:** "
+            f"{current_project['name']}"
+        )
+
+        dxf_files = [
+            item
+            for item in st.session_state.architecture_files
+            if item["name"].lower().endswith(".dxf")
+        ]
+
+        if not dxf_files:
+
+            st.info(
+                "No DXF file is currently uploaded."
             )
 
         else:
 
+            st.write("### Uploaded DXF")
+
+            for file_record in dxf_files:
+
+                st.write(
+                    f"📐 {file_record['name']}"
+                )
+
+                st.write(
+                    f"Size: "
+                    f"{file_record['size'] / 1024:.2f} KB"
+                )
+
+            st.divider()
+
             st.info(
-                "No architecture plan uploaded yet."
+                "BUILD 5 reads the DXF structure. "
+                "It does not yet decide structural columns "
+                "or beams."
             )
 
-        st.divider()
-
-        st.subheader(
-            "Supported Architecture Inputs"
-        )
-
-        col1, col2, col3, col4 = st.columns(4)
-
-        with col1:
-            st.markdown("### 📄 PDF")
-            st.caption("Architectural PDF drawings")
-
-        with col2:
-            st.markdown("### 🖼️ IMAGE")
-            st.caption("PNG / JPG / JPEG")
-
-        with col3:
-            st.markdown("### 📐 DXF")
-            st.caption("CAD exchange drawing")
-
-        with col4:
-            st.markdown("### 🧠 AI")
-            st.caption(
-                "Plan understanding — upcoming"
+            process_button = st.button(
+                "🔍 Analyze DXF"
             )
 
+            if process_button:
+
+                # ------------------------------------------------
+                # Streamlit file uploader is not persistent
+                # across pages. Ask user to re-upload for
+                # processing if raw file is not available.
+                # ------------------------------------------------
+
+                st.warning(
+                    "Please upload the DXF again below "
+                    "for processing in this session."
+                )
+
+            processing_file = st.file_uploader(
+                "Upload DXF for Processing",
+                type=["dxf"],
+                key="dxf_processing_uploader",
+            )
+
+            if processing_file:
+
+                if st.button(
+                    "⚙️ Process DXF",
+                    key="process_dxf_button",
+                ):
+
+                    with st.spinner(
+                        "Reading DXF structure..."
+                    ):
+
+                        analysis = analyze_dxf_basic(
+                            processing_file
+                        )
+
+                    st.session_state.dxf_analysis = analysis
+
+                    if analysis["success"]:
+
+                        current_project[
+                            "dxf_processed"
+                        ] = True
+
+                        current_project[
+                            "status"
+                        ] = "DXF Processed"
+
+                        st.success(
+                            "DXF PROCESSING COMPLETE"
+                        )
+
+                    else:
+
+                        st.error(
+                            analysis["message"]
+                        )
+
+            # ----------------------------------------------------
+            # SHOW ANALYSIS
+            # ----------------------------------------------------
+
+            analysis = st.session_state.dxf_analysis
+
+            if analysis.get("success"):
+
+                st.divider()
+
+                st.subheader(
+                    "DXF Analysis Result"
+                )
+
+                col1, col2, col3 = st.columns(3)
+
+                col1.metric(
+                    "Layers",
+                    len(analysis["layers"]),
+                )
+
+                col2.metric(
+                    "Total Entities",
+                    analysis["total_entities"],
+                )
+
+                col3.metric(
+                    "Modelspace Entities",
+                    analysis["modelspace_entities"],
+                )
+
+                st.divider()
+
+                st.subheader(
+                    "Entity Summary"
+                )
+
+                if analysis["entity_counts"]:
+
+                    for entity_type, count in (
+                        analysis["entity_counts"].items()
+                    ):
+
+                        st.write(
+                            f"**{entity_type}:** {count}"
+                        )
+
+                else:
+
+                    st.info(
+                        "No modelspace entities detected."
+                    )
+
+                st.divider()
+
+                st.subheader(
+                    "DXF Layers"
+                )
+
+                if analysis["layers"]:
+
+                    layer_text = "\n".join(
+                        [
+                            f"- {layer}"
+                            for layer in analysis["layers"]
+                        ]
+                    )
+
+                    st.markdown(
+                        layer_text
+                    )
+
+                else:
+
+                    st.info(
+                        "No layers detected."
+                    )
+
+                st.divider()
+
+                st.success(
+                    "DXF data is ready for the next "
+                    "Architecture Element Detection stage."
+                )
 
 # ============================================================
 # STRUCTURAL DESIGN
@@ -1068,43 +898,40 @@ elif page == "Architecture Plan":
 
 elif page == "Structural Design":
 
-    st.header("🏗️ Structural Design")
+    st.subheader("Structural Design")
 
-    if not current_project:
+    st.info(
+        "Structural Design Engine will be developed "
+        "after Architecture Element Detection."
+    )
 
-        st.warning(
-            "Please create or select a project first."
-        )
+    st.write(
+        "Planned sequence:"
+    )
 
-    else:
+    st.write(
+        "1. Grid Engine"
+    )
 
-        st.success(
-            "Active Project: "
-            + current_project["name"]
-        )
+    st.write(
+        "2. Column Engine"
+    )
 
-        modules = [
-            "Grid Generation",
-            "Column Layout",
-            "Beam Layout",
-            "Slab Design",
-            "Stair Design",
-            "Foundation Design",
-        ]
+    st.write(
+        "3. Beam Engine"
+    )
 
-        for module in modules:
+    st.write(
+        "4. Slab Engine"
+    )
 
-            st.checkbox(
-                module,
-                value=False,
-                disabled=True,
-            )
+    st.write(
+        "5. Stair Engine"
+    )
 
-        st.info(
-            "Structural proposal engines will be "
-            "activated after architecture plan analysis."
-        )
-
+    st.write(
+        "6. Foundation Engine"
+    )
 
 # ============================================================
 # CALCULATIONS
@@ -1112,46 +939,12 @@ elif page == "Structural Design":
 
 elif page == "Calculations":
 
-    st.header("🧮 Structural Calculations")
+    st.subheader("Calculations")
 
-    if not current_project:
-
-        st.warning(
-            "Please create or select a project first."
-        )
-
-    else:
-
-        st.success(
-            "Active Project: "
-            + current_project["name"]
-        )
-
-        calculation_modules = [
-            "Dead Load",
-            "Live Load",
-            "Wall Load",
-            "Load Combinations",
-            "Structural Analysis",
-            "RCC Design",
-            "Foundation Checks",
-            "Serviceability Checks",
-            "Seismic / Wind Checks",
-        ]
-
-        for module in calculation_modules:
-
-            st.checkbox(
-                module,
-                value=False,
-                disabled=True,
-            )
-
-        st.info(
-            "Calculation engine will be developed "
-            "after the structural model is generated."
-        )
-
+    st.info(
+        "Load analysis, structural design and "
+        "code checks will be added in later builds."
+    )
 
 # ============================================================
 # ENGINEER REVIEW
@@ -1159,45 +952,22 @@ elif page == "Calculations":
 
 elif page == "Engineer Review":
 
-    st.header("👨‍🔧 Engineer Review")
+    st.subheader("Engineer Review")
 
-    if not current_project:
+    st.info(
+        "AI-generated/proposed structural information "
+        "will require engineer review and approval "
+        "before final drawings."
+    )
 
-        st.warning(
-            "Please create or select a project first."
-        )
+    st.write(
+        "Approval workflow:"
+    )
 
-    else:
-
-        st.success(
-            "Active Project: "
-            + current_project["name"]
-        )
-
-        col1, col2, col3 = st.columns(3)
-
-        with col1:
-            st.metric("PASS", "0")
-
-        with col2:
-            st.metric("WARNING", "0")
-
-        with col3:
-            st.metric("FAIL", "0")
-
-        st.divider()
-
-        st.info(
-            "Engineer approval will be activated "
-            "after design and calculation modules "
-            "are available."
-        )
-
-        st.button(
-            "✅ Approve Structural Design",
-            disabled=True,
-        )
-
+    st.write(
+        "AI Proposal → Engineer Review → "
+        "Engineer Approval → Final Output"
+    )
 
 # ============================================================
 # REPORTS & DRAWINGS
@@ -1205,58 +975,24 @@ elif page == "Engineer Review":
 
 elif page == "Reports & Drawings":
 
-    st.header("📄 Reports & Drawings")
+    st.subheader("Reports & Drawings")
 
-    if not current_project:
-
-        st.warning(
-            "Please create or select a project first."
-        )
-
-    else:
-
-        st.success(
-            "Active Project: "
-            + current_project["name"]
-        )
-
-        outputs = [
-            "Structural GA Drawing",
-            "Column Layout",
-            "Beam Layout",
-            "Slab Layout",
-            "Staircase Drawing",
-            "Foundation Layout",
-            "Reinforcement Drawing",
-            "BBS",
-            "BOQ",
-            "Calculation Report",
-            "PDF",
-            "DXF",
-            "DWG",
-        ]
-
-        for output in outputs:
-
-            st.checkbox(
-                output,
-                value=False,
-                disabled=True,
-            )
-
-        st.info(
-            "Drawing and report generation will be "
-            "activated in later builds."
-        )
-
+    st.info(
+        "Final PDF, DXF, BBS, BOQ and structural "
+        "drawing generation will be enabled after "
+        "the structural design pipeline is complete."
+    )
 
 # ============================================================
 # FOOTER
 # ============================================================
 
-st.divider()
+st.sidebar.divider()
 
-st.caption(
-    "RAZASTR • BUILD 4 • "
-    "Architecture Plan Upload Engine"
+st.sidebar.caption(
+    "RAZASTR BUILD 5"
+)
+
+st.sidebar.caption(
+    "DXF Processing Engine"
 )

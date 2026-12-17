@@ -5,8 +5,8 @@ import os
 import math
 
 # ============================================================
-# RAZASTR - BUILD 6
-# ARCHITECTURE ELEMENT DETECTION ENGINE
+# RAZASTR - BUILD 7
+# STRUCTURAL BUILDING MODEL ENGINE
 # ============================================================
 
 st.set_page_config(
@@ -40,9 +40,12 @@ if "dxf_analysis" not in st.session_state:
 if "architecture_detection" not in st.session_state:
     st.session_state.architecture_detection = None
 
+if "structural_model" not in st.session_state:
+    st.session_state.structural_model = None
+
 
 # ============================================================
-# HELPERS
+# HELPER FUNCTIONS
 # ============================================================
 
 def get_current_project():
@@ -77,6 +80,7 @@ def create_project(
         "architecture_uploaded": False,
         "dxf_processed": False,
         "architecture_detected": False,
+        "structural_model_created": False,
         "created_at": datetime.now().strftime(
             "%Y-%m-%d %H:%M:%S"
         ),
@@ -87,12 +91,6 @@ def create_project(
 
 
 def save_uploaded_dxf(uploaded_file):
-    """
-    Save uploaded DXF temporarily and return its path.
-    """
-
-    temp_path = None
-
     try:
         file_bytes = uploaded_file.getvalue()
 
@@ -102,26 +100,26 @@ def save_uploaded_dxf(uploaded_file):
         ) as temp_file:
 
             temp_file.write(file_bytes)
-            temp_path = temp_file.name
-
-        return temp_path
+            return temp_file.name
 
     except Exception:
         return None
 
 
-def get_text_value(entity):
-    """
-    Safely extract TEXT / MTEXT content.
-    """
-
+def get_entity_layer(entity):
     try:
-        entity_type = entity.dxftype()
+        return entity.dxf.layer
+    except Exception:
+        return "UNKNOWN"
 
-        if entity_type == "TEXT":
+
+def get_text_value(entity):
+    try:
+
+        if entity.dxftype() == "TEXT":
             return entity.dxf.text
 
-        if entity_type == "MTEXT":
+        if entity.dxftype() == "MTEXT":
             return entity.text
 
     except Exception:
@@ -130,22 +128,7 @@ def get_text_value(entity):
     return ""
 
 
-def get_entity_layer(entity):
-    """
-    Safely extract entity layer.
-    """
-
-    try:
-        return entity.dxf.layer
-    except Exception:
-        return "UNKNOWN"
-
-
 def point_distance(p1, p2):
-    """
-    2D distance between two points.
-    """
-
     try:
         return math.sqrt(
             (p2[0] - p1[0]) ** 2
@@ -157,16 +140,13 @@ def point_distance(p1, p2):
 
 def detect_architecture_elements(uploaded_file):
     """
-    BUILD 6:
-    Detect candidate architectural elements from DXF.
-
-    This is a preliminary geometry/layer/text detector.
-    It does NOT perform final structural interpretation.
+    BUILD 6 compatible DXF detector.
     """
 
     try:
         import ezdxf
     except ImportError:
+
         return {
             "success": False,
             "error": (
@@ -175,43 +155,35 @@ def detect_architecture_elements(uploaded_file):
             ),
         }
 
-    temp_path = save_uploaded_dxf(uploaded_file)
+    temp_path = save_uploaded_dxf(
+        uploaded_file
+    )
 
     if not temp_path:
+
         return {
             "success": False,
-            "error": "Unable to save DXF temporarily.",
+            "error": "Unable to save DXF.",
         }
 
     try:
+
         doc = ezdxf.readfile(temp_path)
         modelspace = doc.modelspace()
-
-        # ----------------------------------------------------
-        # Storage
-        # ----------------------------------------------------
 
         layers = set()
 
         lines = []
         polylines = []
         circles = []
-        arcs = []
         texts = []
         dimensions = []
 
-        closed_polylines = []
-
-        # Candidate architecture categories
         wall_candidates = []
         door_candidates = []
         window_candidates = []
         stair_candidates = []
         core_candidates = []
-
-        # ----------------------------------------------------
-        # Analyze entities
-        # ----------------------------------------------------
 
         for entity in modelspace:
 
@@ -227,6 +199,7 @@ def detect_architecture_elements(uploaded_file):
             if entity_type == "LINE":
 
                 try:
+
                     start = entity.dxf.start
                     end = entity.dxf.end
 
@@ -245,20 +218,23 @@ def detect_architecture_elements(uploaded_file):
                         p2,
                     )
 
-                    line_data = {
-                        "layer": layer,
-                        "start": p1,
-                        "end": p2,
-                        "length": round(length, 3),
-                    }
-
-                    lines.append(line_data)
+                    lines.append(
+                        {
+                            "layer": layer,
+                            "start": p1,
+                            "end": p2,
+                            "length": round(
+                                length,
+                                3,
+                            ),
+                        }
+                    )
 
                 except Exception:
                     pass
 
             # ------------------------------------------------
-            # LWPOLYLINE / POLYLINE
+            # POLYLINE
             # ------------------------------------------------
 
             elif entity_type in [
@@ -267,9 +243,6 @@ def detect_architecture_elements(uploaded_file):
             ]:
 
                 try:
-                    is_closed = bool(
-                        entity.is_closed
-                    )
 
                     points = []
 
@@ -284,11 +257,17 @@ def detect_architecture_elements(uploaded_file):
                                 )
                             )
 
+                        closed = bool(
+                            entity.closed
+                        )
+
                     else:
 
                         for vertex in entity.vertices:
 
-                            location = vertex.dxf.location
+                            location = (
+                                vertex.dxf.location
+                            )
 
                             points.append(
                                 (
@@ -297,21 +276,17 @@ def detect_architecture_elements(uploaded_file):
                                 )
                             )
 
-                    polyline_data = {
-                        "layer": layer,
-                        "points": points,
-                        "closed": is_closed,
-                    }
+                        closed = bool(
+                            entity.is_closed
+                        )
 
                     polylines.append(
-                        polyline_data
+                        {
+                            "layer": layer,
+                            "points": points,
+                            "closed": closed,
+                        }
                     )
-
-                    if is_closed:
-
-                        closed_polylines.append(
-                            polyline_data
-                        )
 
                 except Exception:
                     pass
@@ -323,38 +298,24 @@ def detect_architecture_elements(uploaded_file):
             elif entity_type == "CIRCLE":
 
                 try:
+
                     center = entity.dxf.center
 
-                    circle_data = {
-                        "layer": layer,
-                        "center": (
-                            float(center.x),
-                            float(center.y),
-                        ),
-                        "radius": round(
-                            float(entity.dxf.radius),
-                            3,
-                        ),
-                    }
-
                     circles.append(
-                        circle_data
+                        {
+                            "layer": layer,
+                            "center": (
+                                float(center.x),
+                                float(center.y),
+                            ),
+                            "radius": float(
+                                entity.dxf.radius
+                            ),
+                        }
                     )
 
                 except Exception:
                     pass
-
-            # ------------------------------------------------
-            # ARC
-            # ------------------------------------------------
-
-            elif entity_type == "ARC":
-
-                arcs.append(
-                    {
-                        "layer": layer
-                    }
-                )
 
             # ------------------------------------------------
             # TEXT / MTEXT
@@ -369,9 +330,9 @@ def detect_architecture_elements(uploaded_file):
                     entity
                 )
 
-                text_value = (
-                    str(text_value).strip()
-                )
+                text_value = str(
+                    text_value
+                ).strip()
 
                 if text_value:
 
@@ -384,81 +345,55 @@ def detect_architecture_elements(uploaded_file):
                         text_record
                     )
 
-                    text_upper = (
+                    upper_text = (
                         text_value.upper()
                     )
 
-                    # ----------------------------------------
-                    # Door indication
-                    # ----------------------------------------
-
-                    door_keywords = [
-                        "DOOR",
-                        "D",
-                        "DR",
-                    ]
-
                     if any(
-                        keyword in text_upper
-                        for keyword in door_keywords
+                        word in upper_text
+                        for word in [
+                            "DOOR",
+                            "DR",
+                        ]
                     ):
 
                         door_candidates.append(
                             text_record
                         )
 
-                    # ----------------------------------------
-                    # Window indication
-                    # ----------------------------------------
-
-                    window_keywords = [
-                        "WINDOW",
-                        "W",
-                        "WIN",
-                    ]
-
                     if any(
-                        keyword in text_upper
-                        for keyword in window_keywords
+                        word in upper_text
+                        for word in [
+                            "WINDOW",
+                            "WIN",
+                        ]
                     ):
 
                         window_candidates.append(
                             text_record
                         )
 
-                    # ----------------------------------------
-                    # Stair indication
-                    # ----------------------------------------
-
-                    stair_keywords = [
-                        "STAIR",
-                        "STAIRCASE",
-                        "STAIRWAY",
-                    ]
-
                     if any(
-                        keyword in text_upper
-                        for keyword in stair_keywords
+                        word in upper_text
+                        for word in [
+                            "STAIR",
+                            "STAIRCASE",
+                            "STAIRWAY",
+                        ]
                     ):
 
                         stair_candidates.append(
                             text_record
                         )
 
-                    # ----------------------------------------
-                    # Core / Lift indication
-                    # ----------------------------------------
-
-                    core_keywords = [
-                        "LIFT",
-                        "ELEVATOR",
-                        "CORE",
-                        "SHAFT",
-                    ]
-
                     if any(
-                        keyword in text_upper
-                        for keyword in core_keywords
+                        word in upper_text
+                        for word in [
+                            "LIFT",
+                            "ELEVATOR",
+                            "CORE",
+                            "SHAFT",
+                        ]
                     ):
 
                         core_candidates.append(
@@ -483,148 +418,106 @@ def detect_architecture_elements(uploaded_file):
                 )
 
         # ====================================================
-        # LAYER BASED DETECTION
+        # LAYER DETECTION
         # ====================================================
 
         for layer_name in layers:
 
-            layer_upper = layer_name.upper()
-
-            # ------------------------------------------------
-            # Wall layer candidates
-            # ------------------------------------------------
-
-            wall_words = [
-                "WALL",
-                "WALLS",
-                "PARTITION",
-                "BRICK",
-                "MASONRY",
-            ]
+            upper_layer = layer_name.upper()
 
             if any(
-                word in layer_upper
-                for word in wall_words
+                word in upper_layer
+                for word in [
+                    "WALL",
+                    "WALLS",
+                    "BRICK",
+                    "MASONRY",
+                    "PARTITION",
+                ]
             ):
 
                 wall_candidates.append(
                     {
                         "layer": layer_name,
-                        "reason": "Wall-related layer name",
+                        "reason": (
+                            "Wall-related layer"
+                        ),
                     }
                 )
 
-            # ------------------------------------------------
-            # Door layer candidates
-            # ------------------------------------------------
-
-            door_words = [
-                "DOOR",
-                "DOORS",
-                "DR",
-            ]
-
             if any(
-                word in layer_upper
-                for word in door_words
+                word in upper_layer
+                for word in [
+                    "DOOR",
+                    "DOORS",
+                ]
             ):
 
                 door_candidates.append(
                     {
                         "layer": layer_name,
-                        "reason": "Door-related layer name",
+                        "reason": (
+                            "Door-related layer"
+                        ),
                     }
                 )
 
-            # ------------------------------------------------
-            # Window layer candidates
-            # ------------------------------------------------
-
-            window_words = [
-                "WINDOW",
-                "WINDOWS",
-                "WIN",
-            ]
-
             if any(
-                word in layer_upper
-                for word in window_words
+                word in upper_layer
+                for word in [
+                    "WINDOW",
+                    "WINDOWS",
+                ]
             ):
 
                 window_candidates.append(
                     {
                         "layer": layer_name,
-                        "reason": "Window-related layer name",
+                        "reason": (
+                            "Window-related layer"
+                        ),
                     }
                 )
 
-            # ------------------------------------------------
-            # Stair layer candidates
-            # ------------------------------------------------
-
-            stair_words = [
-                "STAIR",
-                "STAIRS",
-                "STAIRCASE",
-            ]
-
             if any(
-                word in layer_upper
-                for word in stair_words
+                word in upper_layer
+                for word in [
+                    "STAIR",
+                    "STAIRS",
+                    "STAIRCASE",
+                ]
             ):
 
                 stair_candidates.append(
                     {
                         "layer": layer_name,
-                        "reason": "Stair-related layer name",
+                        "reason": (
+                            "Stair-related layer"
+                        ),
                     }
                 )
 
-            # ------------------------------------------------
-            # Core/Lift layer candidates
-            # ------------------------------------------------
-
-            core_words = [
-                "LIFT",
-                "ELEVATOR",
-                "CORE",
-                "SHAFT",
-            ]
-
             if any(
-                word in layer_upper
-                for word in core_words
+                word in upper_layer
+                for word in [
+                    "LIFT",
+                    "ELEVATOR",
+                    "CORE",
+                    "SHAFT",
+                ]
             ):
 
                 core_candidates.append(
                     {
                         "layer": layer_name,
-                        "reason": "Core/lift-related layer name",
-                    }
-                )
-
-        # ====================================================
-        # GEOMETRY-BASED WALL CANDIDATES
-        # ====================================================
-
-        for line in lines:
-
-            length = line["length"]
-
-            if length >= 1.0:
-
-                wall_candidates.append(
-                    {
-                        "layer": line["layer"],
                         "reason": (
-                            "Long line candidate "
-                            f"({length:.2f} drawing units)"
+                            "Core/lift-related layer"
                         ),
                     }
                 )
 
         # ====================================================
-        # ENTITY SUMMARY
+        # ENTITY COUNTS
         # ====================================================
 
         entity_counts = {}
@@ -633,40 +526,42 @@ def detect_architecture_elements(uploaded_file):
 
             entity_type = entity.dxftype()
 
-            if entity_type not in entity_counts:
-                entity_counts[entity_type] = 0
+            entity_counts[entity_type] = (
+                entity_counts.get(
+                    entity_type,
+                    0,
+                )
+                + 1
+            )
 
-            entity_counts[entity_type] += 1
-
-        # ====================================================
-        # RESULT
-        # ====================================================
-
-        result = {
+        return {
             "success": True,
             "file_name": uploaded_file.name,
             "layers": sorted(layers),
             "entity_counts": dict(
-                sorted(entity_counts.items())
+                sorted(
+                    entity_counts.items()
+                )
             ),
             "line_count": len(lines),
-            "polyline_count": len(polylines),
-            "closed_polyline_count": len(
-                closed_polylines
+            "polyline_count": len(
+                polylines
             ),
             "circle_count": len(circles),
-            "arc_count": len(arcs),
             "text_count": len(texts),
-            "dimension_count": len(dimensions),
+            "dimension_count": len(
+                dimensions
+            ),
+            "lines": lines,
+            "polylines": polylines,
+            "circles": circles,
+            "text_entities": texts,
             "wall_candidates": wall_candidates,
             "door_candidates": door_candidates,
             "window_candidates": window_candidates,
             "stair_candidates": stair_candidates,
             "core_candidates": core_candidates,
-            "text_entities": texts,
         }
-
-        return result
 
     except Exception as error:
 
@@ -677,12 +572,247 @@ def detect_architecture_elements(uploaded_file):
 
     finally:
 
-        if temp_path and os.path.exists(temp_path):
+        if temp_path and os.path.exists(
+            temp_path
+        ):
 
             try:
                 os.remove(temp_path)
             except Exception:
                 pass
+
+
+def get_model_extents(detection):
+    """
+    Calculates approximate XY extents from
+    detected lines, polylines and circles.
+    """
+
+    x_values = []
+    y_values = []
+
+    for line in detection.get(
+        "lines",
+        [],
+    ):
+
+        x_values.append(
+            line["start"][0]
+        )
+
+        x_values.append(
+            line["end"][0]
+        )
+
+        y_values.append(
+            line["start"][1]
+        )
+
+        y_values.append(
+            line["end"][1]
+        )
+
+    for polyline in detection.get(
+        "polylines",
+        [],
+    ):
+
+        for point in polyline.get(
+            "points",
+            [],
+        ):
+
+            x_values.append(
+                point[0]
+            )
+
+            y_values.append(
+                point[1]
+            )
+
+    for circle in detection.get(
+        "circles",
+        [],
+    ):
+
+        center = circle["center"]
+        radius = circle["radius"]
+
+        x_values.append(
+            center[0] - radius
+        )
+
+        x_values.append(
+            center[0] + radius
+        )
+
+        y_values.append(
+            center[1] - radius
+        )
+
+        y_values.append(
+            center[1] + radius
+        )
+
+    if not x_values or not y_values:
+
+        return {
+            "min_x": 0.0,
+            "max_x": 0.0,
+            "min_y": 0.0,
+            "max_y": 0.0,
+            "width": 0.0,
+            "depth": 0.0,
+        }
+
+    min_x = min(x_values)
+    max_x = max(x_values)
+    min_y = min(y_values)
+    max_y = max(y_values)
+
+    return {
+        "min_x": round(min_x, 3),
+        "max_x": round(max_x, 3),
+        "min_y": round(min_y, 3),
+        "max_y": round(max_y, 3),
+        "width": round(
+            max_x - min_x,
+            3,
+        ),
+        "depth": round(
+            max_y - min_y,
+            3,
+        ),
+    }
+
+
+def build_structural_model(
+    detection,
+    project,
+):
+    """
+    Converts architecture detection into
+    a structured building model.
+
+    BUILD 7 deliberately does NOT generate
+    structural columns/beams/grid.
+    """
+
+    extents = get_model_extents(
+        detection
+    )
+
+    floors = int(
+        project.get(
+            "floors",
+            1,
+        )
+    )
+
+    floor_height = float(
+        project.get(
+            "floor_height",
+            3.0,
+        )
+    )
+
+    total_height = (
+        floors * floor_height
+    )
+
+    wall_count = len(
+        detection.get(
+            "wall_candidates",
+            [],
+        )
+    )
+
+    door_count = len(
+        detection.get(
+            "door_candidates",
+            [],
+        )
+    )
+
+    window_count = len(
+        detection.get(
+            "window_candidates",
+            [],
+        )
+    )
+
+    stair_count = len(
+        detection.get(
+            "stair_candidates",
+            [],
+        )
+    )
+
+    core_count = len(
+        detection.get(
+            "core_candidates",
+            [],
+        )
+    )
+
+    model = {
+        "model_version": "BUILD 7",
+        "created_at": datetime.now().strftime(
+            "%Y-%m-%d %H:%M:%S"
+        ),
+        "project_name": project["name"],
+        "building": {
+            "type": project[
+                "building_type"
+            ],
+            "floors": floors,
+            "floor_height_m": floor_height,
+            "estimated_total_height_m": round(
+                total_height,
+                3,
+            ),
+        },
+        "geometry": {
+            "min_x": extents["min_x"],
+            "max_x": extents["max_x"],
+            "min_y": extents["min_y"],
+            "max_y": extents["max_y"],
+            "width": extents["width"],
+            "depth": extents["depth"],
+            "area": round(
+                extents["width"]
+                * extents["depth"],
+                3,
+            ),
+        },
+        "architecture": {
+            "wall_candidates": wall_count,
+            "door_candidates": door_count,
+            "window_candidates": window_count,
+            "stair_candidates": stair_count,
+            "core_candidates": core_count,
+            "closed_spaces": 0,
+        },
+        "structural": {
+            "grid": [],
+            "columns": [],
+            "beams": [],
+            "slabs": [],
+            "stairs": [],
+            "foundations": [],
+        },
+        "status": {
+            "architecture_model": "READY",
+            "grid": "PENDING",
+            "columns": "PENDING",
+            "beams": "PENDING",
+            "slabs": "PENDING",
+            "stairs": "PENDING",
+            "foundations": "PENDING",
+        },
+    }
+
+    return model
 
 
 # ============================================================
@@ -706,6 +836,7 @@ page = st.sidebar.radio(
         "Architecture Plan",
         "DXF Processing",
         "Architecture Detection",
+        "Structural Building Model",
         "Structural Design",
         "Calculations",
         "Engineer Review",
@@ -744,14 +875,17 @@ if page == "Dashboard":
     if current_project:
 
         st.success(
-            f"Active Project: {current_project['name']}"
+            f"Active Project: "
+            f"{current_project['name']}"
         )
 
         col1, col2, col3, col4 = st.columns(4)
 
         col1.metric(
             "Projects",
-            len(st.session_state.projects),
+            len(
+                st.session_state.projects
+            ),
         )
 
         col2.metric(
@@ -761,32 +895,39 @@ if page == "Dashboard":
 
         col3.metric(
             "Architecture Files",
-            len(st.session_state.architecture_files),
+            len(
+                st.session_state.architecture_files
+            ),
         )
 
         col4.metric(
-            "Detection",
-            "Done"
+            "Structural Model",
+            "Ready"
             if current_project.get(
-                "architecture_detected"
+                "structural_model_created"
             )
             else "Pending",
         )
 
         st.divider()
 
-        st.subheader("Current Project")
-
-        st.write(
-            f"**Project:** {current_project['name']}"
+        st.subheader(
+            "Project Status"
         )
 
         st.write(
-            f"**Client:** {current_project['client']}"
+            f"**Project:** "
+            f"{current_project['name']}"
         )
 
         st.write(
-            f"**Location:** {current_project['location']}"
+            f"**Client:** "
+            f"{current_project['client']}"
+        )
+
+        st.write(
+            f"**Location:** "
+            f"{current_project['location']}"
         )
 
         st.write(
@@ -795,18 +936,20 @@ if page == "Dashboard":
         )
 
         st.write(
-            f"**Floors:** {current_project['floors']}"
+            f"**Floors:** "
+            f"{current_project['floors']}"
         )
 
         st.write(
-            f"**Status:** {current_project['status']}"
+            f"**Status:** "
+            f"{current_project['status']}"
         )
 
     else:
 
         st.info(
             "No active project. "
-            "Create a project from New Project."
+            "Create a project first."
         )
 
 
@@ -816,9 +959,13 @@ if page == "Dashboard":
 
 elif page == "New Project":
 
-    st.subheader("Create New Project")
+    st.subheader(
+        "Create New Project"
+    )
 
-    with st.form("new_project_form"):
+    with st.form(
+        "new_project_form"
+    ):
 
         project_name = st.text_input(
             "Project Name"
@@ -884,7 +1031,7 @@ elif page == "New Project":
                 )
 
                 st.success(
-                    f"Project '{project_name}' created."
+                    "Project created successfully."
                 )
 
 
@@ -894,7 +1041,9 @@ elif page == "New Project":
 
 elif page == "Projects":
 
-    st.subheader("Projects")
+    st.subheader(
+        "Projects"
+    )
 
     if not st.session_state.projects:
 
@@ -904,31 +1053,43 @@ elif page == "Projects":
 
     else:
 
-        for project in st.session_state.projects:
+        for project in (
+            st.session_state.projects
+        ):
 
-            with st.container(border=True):
+            with st.container(
+                border=True
+            ):
 
                 st.write(
                     f"### {project['name']}"
                 )
 
-                col1, col2, col3 = st.columns(3)
+                col1, col2, col3 = (
+                    st.columns(3)
+                )
 
                 col1.write(
-                    f"**Client:** {project['client']}"
+                    f"**Client:** "
+                    f"{project['client']}"
                 )
 
                 col2.write(
-                    f"**Location:** {project['location']}"
+                    f"**Location:** "
+                    f"{project['location']}"
                 )
 
                 col3.write(
-                    f"**Status:** {project['status']}"
+                    f"**Status:** "
+                    f"{project['status']}"
                 )
 
                 if st.button(
                     "Open Project",
-                    key="open_" + project["name"],
+                    key=(
+                        "open_"
+                        + project["name"]
+                    ),
                 ):
 
                     st.session_state.current_project = (
@@ -946,7 +1107,9 @@ elif page == "Projects":
 
 elif page == "Material Database":
 
-    st.subheader("Material Database")
+    st.subheader(
+        "Material Database"
+    )
 
     concrete_grade = st.selectbox(
         "Concrete Grade",
@@ -992,15 +1155,19 @@ elif page == "Material Database":
         ],
     )
 
-    concrete_unit_weight = st.number_input(
-        "Concrete Unit Weight (kN/m³)",
-        min_value=15.0,
-        max_value=30.0,
-        value=25.0,
-        step=0.5,
+    concrete_unit_weight = (
+        st.number_input(
+            "Concrete Unit Weight (kN/m³)",
+            min_value=15.0,
+            max_value=30.0,
+            value=25.0,
+            step=0.5,
+        )
     )
 
-    if st.button("Save Material Data"):
+    if st.button(
+        "Save Material Data"
+    ):
 
         st.session_state.material_data = {
             "concrete": concrete_grade,
@@ -1021,7 +1188,9 @@ elif page == "Material Database":
 
 elif page == "Soil & Foundation":
 
-    st.subheader("Soil & Foundation Database")
+    st.subheader(
+        "Soil & Foundation Database"
+    )
 
     soil_type = st.selectbox(
         "Soil Type",
@@ -1083,7 +1252,9 @@ elif page == "Soil & Foundation":
         ],
     )
 
-    if st.button("Save Soil Data"):
+    if st.button(
+        "Save Soil Data"
+    ):
 
         st.session_state.soil_data = {
             "soil_type": soil_type,
@@ -1095,7 +1266,7 @@ elif page == "Soil & Foundation":
         }
 
         st.success(
-            "Soil and foundation data saved."
+            "Soil data saved."
         )
 
 
@@ -1105,7 +1276,9 @@ elif page == "Soil & Foundation":
 
 elif page == "Architecture Plan":
 
-    st.subheader("Architecture Plan Upload")
+    st.subheader(
+        "Architecture Plan Upload"
+    )
 
     if not current_project:
 
@@ -1114,11 +1287,6 @@ elif page == "Architecture Plan":
         )
 
     else:
-
-        st.write(
-            f"**Active Project:** "
-            f"{current_project['name']}"
-        )
 
         uploaded_file = st.file_uploader(
             "Choose Architecture Plan",
@@ -1134,30 +1302,6 @@ elif page == "Architecture Plan":
 
         if uploaded_file:
 
-            file_record = {
-                "name": uploaded_file.name,
-                "size": uploaded_file.size,
-                "type": uploaded_file.type,
-                "uploaded_at": datetime.now().strftime(
-                    "%Y-%m-%d %H:%M:%S"
-                ),
-            }
-
-            existing = False
-
-            for item in st.session_state.architecture_files:
-
-                if item["name"] == uploaded_file.name:
-
-                    existing = True
-                    break
-
-            if not existing:
-
-                st.session_state.architecture_files.append(
-                    file_record
-                )
-
             current_project[
                 "architecture_uploaded"
             ] = True
@@ -1166,12 +1310,37 @@ elif page == "Architecture Plan":
                 "status"
             ] = "Architecture Plan Uploaded"
 
+            existing = False
+
+            for item in (
+                st.session_state.architecture_files
+            ):
+
+                if (
+                    item["name"]
+                    == uploaded_file.name
+                ):
+
+                    existing = True
+                    break
+
+            if not existing:
+
+                st.session_state.architecture_files.append(
+                    {
+                        "name": uploaded_file.name,
+                        "size": uploaded_file.size,
+                        "type": uploaded_file.type,
+                        "uploaded_at": (
+                            datetime.now().strftime(
+                                "%Y-%m-%d %H:%M:%S"
+                            )
+                        ),
+                    }
+                )
+
             st.success(
                 "UPLOAD COMPLETE"
-            )
-
-            st.write(
-                f"**File:** {uploaded_file.name}"
             )
 
             extension = (
@@ -1201,8 +1370,7 @@ elif page == "Architecture Plan":
             elif extension == "dxf":
 
                 st.info(
-                    "DXF uploaded successfully. "
-                    "Use DXF Processing / Architecture Detection."
+                    "DXF uploaded successfully."
                 )
 
 
@@ -1212,7 +1380,9 @@ elif page == "Architecture Plan":
 
 elif page == "DXF Processing":
 
-    st.subheader("🔍 DXF Processing Engine")
+    st.subheader(
+        "DXF Processing Engine"
+    )
 
     if not current_project:
 
@@ -1222,10 +1392,6 @@ elif page == "DXF Processing":
 
     else:
 
-        st.info(
-            "BUILD 5: Basic DXF structure analysis."
-        )
-
         dxf_file = st.file_uploader(
             "Upload DXF for Processing",
             type=["dxf"],
@@ -1234,12 +1400,8 @@ elif page == "DXF Processing":
 
         if dxf_file:
 
-            st.success(
-                f"DXF selected: {dxf_file.name}"
-            )
-
             if st.button(
-                "⚙️ Process DXF",
+                "Process DXF",
                 key="process_dxf",
             ):
 
@@ -1247,8 +1409,10 @@ elif page == "DXF Processing":
                     "Reading DXF..."
                 ):
 
-                    result = detect_architecture_elements(
-                        dxf_file
+                    result = (
+                        detect_architecture_elements(
+                            dxf_file
+                        )
                     )
 
                 if result["success"]:
@@ -1266,7 +1430,7 @@ elif page == "DXF Processing":
                     ] = "DXF Processed"
 
                     st.success(
-                        "✅ DXF PROCESSING COMPLETE"
+                        "DXF PROCESSING COMPLETE"
                     )
 
                 else:
@@ -1275,17 +1439,17 @@ elif page == "DXF Processing":
                         result["error"]
                     )
 
-        result = st.session_state.dxf_analysis
+        result = (
+            st.session_state.dxf_analysis
+        )
 
-        if result and result.get("success"):
+        if result and result.get(
+            "success"
+        ):
 
-            st.divider()
-
-            st.subheader(
-                "DXF Summary"
+            col1, col2, col3, col4 = (
+                st.columns(4)
             )
-
-            col1, col2, col3, col4 = st.columns(4)
 
             col1.metric(
                 "Layers",
@@ -1307,20 +1471,6 @@ elif page == "DXF Processing":
                 result["text_count"],
             )
 
-            st.divider()
-
-            st.subheader(
-                "Entity Types"
-            )
-
-            for entity_type, count in (
-                result["entity_counts"].items()
-            ):
-
-                st.write(
-                    f"**{entity_type}:** {count}"
-                )
-
 
 # ============================================================
 # ARCHITECTURE DETECTION
@@ -1329,7 +1479,7 @@ elif page == "DXF Processing":
 elif page == "Architecture Detection":
 
     st.subheader(
-        "🏠 Architecture Element Detection"
+        "Architecture Element Detection"
     )
 
     if not current_project:
@@ -1340,48 +1490,37 @@ elif page == "Architecture Detection":
 
     else:
 
-        st.write(
-            f"**Active Project:** "
-            f"{current_project['name']}"
-        )
-
         st.info(
-            "BUILD 6 detects candidate architectural "
-            "elements from DXF layers, geometry and text."
+            "BUILD 6: Detect architecture "
+            "elements from DXF."
         )
 
-        dxf_detection_file = st.file_uploader(
-            "Upload DXF for Architecture Detection",
+        dxf_file = st.file_uploader(
+            "Upload DXF",
             type=["dxf"],
-            key="architecture_detection_dxf",
+            key="architecture_detection",
         )
 
-        if dxf_detection_file:
-
-            st.success(
-                f"DXF selected: "
-                f"{dxf_detection_file.name}"
-            )
+        if dxf_file:
 
             if st.button(
-                "🏠 Detect Architecture Elements",
-                key="detect_architecture",
+                "Detect Architecture Elements"
             ):
 
                 with st.spinner(
-                    "Analyzing architectural geometry..."
+                    "Detecting elements..."
                 ):
 
-                    detection = (
+                    result = (
                         detect_architecture_elements(
-                            dxf_detection_file
+                            dxf_file
                         )
                     )
 
-                if detection["success"]:
+                if result["success"]:
 
                     st.session_state.architecture_detection = (
-                        detection
+                        result
                     )
 
                     current_project[
@@ -1390,34 +1529,35 @@ elif page == "Architecture Detection":
 
                     current_project[
                         "status"
-                    ] = "Architecture Elements Detected"
+                    ] = (
+                        "Architecture Elements Detected"
+                    )
 
                     st.success(
-                        "✅ ARCHITECTURE DETECTION COMPLETE"
+                        "ARCHITECTURE DETECTION COMPLETE"
                     )
 
                 else:
 
                     st.error(
-                        detection["error"]
+                        result["error"]
                     )
 
         detection = (
             st.session_state.architecture_detection
         )
 
-        if detection and detection.get("success"):
+        if (
+            detection
+            and detection.get("success")
+        ):
 
-            st.divider()
-
-            st.subheader(
-                "Detection Summary"
+            col1, col2, col3, col4 = (
+                st.columns(4)
             )
 
-            col1, col2, col3, col4 = st.columns(4)
-
             col1.metric(
-                "Wall Candidates",
+                "Walls",
                 len(
                     detection[
                         "wall_candidates"
@@ -1426,7 +1566,7 @@ elif page == "Architecture Detection":
             )
 
             col2.metric(
-                "Door Candidates",
+                "Doors",
                 len(
                     detection[
                         "door_candidates"
@@ -1435,7 +1575,7 @@ elif page == "Architecture Detection":
             )
 
             col3.metric(
-                "Window Candidates",
+                "Windows",
                 len(
                     detection[
                         "window_candidates"
@@ -1444,7 +1584,7 @@ elif page == "Architecture Detection":
             )
 
             col4.metric(
-                "Stair Candidates",
+                "Stairs",
                 len(
                     detection[
                         "stair_candidates"
@@ -1452,243 +1592,364 @@ elif page == "Architecture Detection":
                 ),
             )
 
-            st.divider()
-
-            # ------------------------------------------------
-            # WALLS
-            # ------------------------------------------------
-
-            st.subheader(
-                "🧱 Wall Candidates"
+            st.success(
+                "Architecture detection data is ready."
             )
 
-            walls = detection[
-                "wall_candidates"
-            ]
 
-            if walls:
+# ============================================================
+# STRUCTURAL BUILDING MODEL
+# ============================================================
 
-                for index, wall in enumerate(
-                    walls[:100],
-                    start=1,
-                ):
+elif page == "Structural Building Model":
 
-                    st.write(
-                        f"{index}. "
-                        f"Layer: `{wall['layer']}` — "
-                        f"{wall['reason']}"
-                    )
+    st.subheader(
+        "🏗️ Structural Building Model"
+    )
 
-                if len(walls) > 100:
+    if not current_project:
 
-                    st.caption(
-                        f"Showing first 100 of "
-                        f"{len(walls)} candidates."
-                    )
+        st.warning(
+            "Please create/open a project first."
+        )
 
-            else:
+    elif not st.session_state.architecture_detection:
 
-                st.info(
-                    "No wall candidates detected."
-                )
+        st.warning(
+            "Architecture Detection is not available."
+        )
 
-            # ------------------------------------------------
-            # DOORS
-            # ------------------------------------------------
+        st.info(
+            "First complete BUILD 6 from "
+            "Architecture Detection."
+        )
 
-            st.subheader(
-                "🚪 Door Candidates"
+    else:
+
+        detection = (
+            st.session_state.architecture_detection
+        )
+
+        if not detection.get("success"):
+
+            st.error(
+                "Architecture detection data is invalid."
             )
 
-            doors = detection[
-                "door_candidates"
-            ]
+        else:
 
-            if doors:
-
-                for index, door in enumerate(
-                    doors,
-                    start=1,
-                ):
-
-                    st.write(
-                        f"{index}. "
-                        f"{door}"
-                    )
-
-            else:
-
-                st.info(
-                    "No door candidates detected."
-                )
-
-            # ------------------------------------------------
-            # WINDOWS
-            # ------------------------------------------------
-
-            st.subheader(
-                "🪟 Window Candidates"
-            )
-
-            windows = detection[
-                "window_candidates"
-            ]
-
-            if windows:
-
-                for index, window in enumerate(
-                    windows,
-                    start=1,
-                ):
-
-                    st.write(
-                        f"{index}. "
-                        f"{window}"
-                    )
-
-            else:
-
-                st.info(
-                    "No window candidates detected."
-                )
-
-            # ------------------------------------------------
-            # STAIRS
-            # ------------------------------------------------
-
-            st.subheader(
-                "🪜 Stair Candidates"
-            )
-
-            stairs = detection[
-                "stair_candidates"
-            ]
-
-            if stairs:
-
-                for index, stair in enumerate(
-                    stairs,
-                    start=1,
-                ):
-
-                    st.write(
-                        f"{index}. "
-                        f"{stair}"
-                    )
-
-            else:
-
-                st.info(
-                    "No stair candidates detected."
-                )
-
-            # ------------------------------------------------
-            # CORE / LIFT
-            # ------------------------------------------------
-
-            st.subheader(
-                "🛗 Core / Lift Candidates"
-            )
-
-            cores = detection[
-                "core_candidates"
-            ]
-
-            if cores:
-
-                for index, core in enumerate(
-                    cores,
-                    start=1,
-                ):
-
-                    st.write(
-                        f"{index}. "
-                        f"{core}"
-                    )
-
-            else:
-
-                st.info(
-                    "No core/lift candidates detected."
-                )
-
-            # ------------------------------------------------
-            # CLOSED POLYLINES
-            # ------------------------------------------------
-
-            st.divider()
-
-            st.subheader(
-                "🔲 Closed Spaces / Polylines"
+            st.info(
+                "BUILD 7 converts architecture "
+                "information into a structured "
+                "building model."
             )
 
             st.write(
-                "Closed polylines detected:"
+                "Current project:"
             )
 
-            st.metric(
-                "Closed Polylines",
-                detection[
-                    "closed_polyline_count"
-                ],
+            st.write(
+                f"**{current_project['name']}**"
             )
-
-            # ------------------------------------------------
-            # DIMENSIONS
-            # ------------------------------------------------
-
-            st.subheader(
-                "📏 Dimensions / Leaders"
-            )
-
-            st.metric(
-                "Dimension Entities",
-                detection[
-                    "dimension_count"
-                ],
-            )
-
-            # ------------------------------------------------
-            # TEXT
-            # ------------------------------------------------
-
-            st.subheader(
-                "📝 Detected Text"
-            )
-
-            texts = detection[
-                "text_entities"
-            ]
-
-            if texts:
-
-                for index, text_item in enumerate(
-                    texts[:100],
-                    start=1,
-                ):
-
-                    st.write(
-                        f"{index}. "
-                        f"`{text_item['text']}` "
-                        f"— Layer: "
-                        f"`{text_item['layer']}`"
-                    )
-
-            else:
-
-                st.info(
-                    "No text entities detected."
-                )
 
             st.divider()
 
-            st.warning(
-                "IMPORTANT: These are preliminary "
-                "architecture candidates. They are NOT "
-                "final structural elements. Engineer "
-                "verification is required before using "
-                "them for structural design."
+            # ------------------------------------------------
+            # BUILD MODEL
+            # ------------------------------------------------
+
+            if st.button(
+                "🏗️ Generate Structural Building Model"
+            ):
+
+                with st.spinner(
+                    "Building engineering model..."
+                ):
+
+                    model = build_structural_model(
+                        detection,
+                        current_project,
+                    )
+
+                st.session_state.structural_model = (
+                    model
+                )
+
+                current_project[
+                    "structural_model_created"
+                ] = True
+
+                current_project[
+                    "status"
+                ] = (
+                    "Structural Building Model Created"
+                )
+
+                st.success(
+                    "✅ STRUCTURAL BUILDING MODEL CREATED"
+                )
+
+            model = (
+                st.session_state.structural_model
             )
+
+            if model:
+
+                st.divider()
+
+                st.subheader(
+                    "Building Information"
+                )
+
+                col1, col2, col3, col4 = (
+                    st.columns(4)
+                )
+
+                col1.metric(
+                    "Floors",
+                    model[
+                        "building"
+                    ]["floors"],
+                )
+
+                col2.metric(
+                    "Floor Height",
+                    (
+                        str(
+                            model[
+                                "building"
+                            ][
+                                "floor_height_m"
+                            ]
+                        )
+                        + " m"
+                    ),
+                )
+
+                col3.metric(
+                    "Total Height",
+                    (
+                        str(
+                            model[
+                                "building"
+                            ][
+                                "estimated_total_height_m"
+                            ]
+                        )
+                        + " m"
+                    ),
+                )
+
+                col4.metric(
+                    "Building Type",
+                    model[
+                        "building"
+                    ]["type"],
+                )
+
+                st.divider()
+
+                # ------------------------------------------------
+                # GEOMETRY
+                # ------------------------------------------------
+
+                st.subheader(
+                    "📐 Building Geometry"
+                )
+
+                geometry = model[
+                    "geometry"
+                ]
+
+                col1, col2, col3 = (
+                    st.columns(3)
+                )
+
+                col1.metric(
+                    "Width",
+                    (
+                        str(
+                            geometry["width"]
+                        )
+                        + " drawing units"
+                    ),
+                )
+
+                col2.metric(
+                    "Depth",
+                    (
+                        str(
+                            geometry["depth"]
+                        )
+                        + " drawing units"
+                    ),
+                )
+
+                col3.metric(
+                    "Bounding Area",
+                    (
+                        str(
+                            geometry["area"]
+                        )
+                        + " square units"
+                    ),
+                )
+
+                st.caption(
+                    "DXF drawing units are retained as "
+                    "drawing units until project units "
+                    "are confirmed."
+                )
+
+                st.divider()
+
+                # ------------------------------------------------
+                # ARCHITECTURE MODEL
+                # ------------------------------------------------
+
+                st.subheader(
+                    "🏠 Architecture Model"
+                )
+
+                architecture = model[
+                    "architecture"
+                ]
+
+                col1, col2, col3 = (
+                    st.columns(3)
+                )
+
+                col1.metric(
+                    "Wall Candidates",
+                    architecture[
+                        "wall_candidates"
+                    ],
+                )
+
+                col2.metric(
+                    "Door Candidates",
+                    architecture[
+                        "door_candidates"
+                    ],
+                )
+
+                col3.metric(
+                    "Window Candidates",
+                    architecture[
+                        "window_candidates"
+                    ],
+                )
+
+                col1, col2 = (
+                    st.columns(2)
+                )
+
+                col1.metric(
+                    "Stair Candidates",
+                    architecture[
+                        "stair_candidates"
+                    ],
+                )
+
+                col2.metric(
+                    "Core/Lift Candidates",
+                    architecture[
+                        "core_candidates"
+                    ],
+                )
+
+                st.divider()
+
+                # ------------------------------------------------
+                # STRUCTURAL MODEL STATUS
+                # ------------------------------------------------
+
+                st.subheader(
+                    "🔧 Structural Model Status"
+                )
+
+                status = model[
+                    "status"
+                ]
+
+                for item, value in status.items():
+
+                    st.write(
+                        f"**{item.replace('_', ' ').title()}:** "
+                        f"{value}"
+                    )
+
+                st.divider()
+
+                st.subheader(
+                    "Structural Components"
+                )
+
+                structural = model[
+                    "structural"
+                ]
+
+                col1, col2, col3 = (
+                    st.columns(3)
+                )
+
+                col1.metric(
+                    "Grid",
+                    len(
+                        structural["grid"]
+                    ),
+                )
+
+                col2.metric(
+                    "Columns",
+                    len(
+                        structural["columns"]
+                    ),
+                )
+
+                col3.metric(
+                    "Beams",
+                    len(
+                        structural["beams"]
+                    ),
+                )
+
+                col1, col2, col3 = (
+                    st.columns(3)
+                )
+
+                col1.metric(
+                    "Slabs",
+                    len(
+                        structural["slabs"]
+                    ),
+                )
+
+                col2.metric(
+                    "Stairs",
+                    len(
+                        structural["stairs"]
+                    ),
+                )
+
+                col3.metric(
+                    "Foundations",
+                    len(
+                        structural["foundations"]
+                    ),
+                )
+
+                st.success(
+                    "BUILD 7 model is ready for "
+                    "Grid Engine."
+                )
+
+                st.warning(
+                    "Engineering note: BUILD 7 creates "
+                    "a preliminary structured model. "
+                    "It does not constitute a final "
+                    "structural design or safety approval."
+                )
 
 
 # ============================================================
@@ -1702,16 +1963,8 @@ elif page == "Structural Design":
     )
 
     st.info(
-        "Structural Building Model will be created "
-        "after architecture detection."
-    )
-
-    st.write(
-        "Upcoming sequence:"
-    )
-
-    st.write(
-        "BUILD 7 → Structural Building Model"
+        "Structural Design Engine will be built "
+        "after the Structural Building Model."
     )
 
     st.write(
@@ -1750,9 +2003,9 @@ elif page == "Calculations":
     )
 
     st.info(
-        "Load analysis, structural design and "
-        "code checks will be added after the "
-        "structural model is created."
+        "Load analysis and structural design "
+        "checks will be developed after the "
+        "structural model."
     )
 
 
@@ -1767,12 +2020,28 @@ elif page == "Engineer Review":
     )
 
     st.info(
-        "All automated proposals will require "
-        "qualified engineer review and approval."
+        "Automated proposals require qualified "
+        "engineer review and approval."
     )
 
     st.write(
-        "AI / Geometry Proposal"
+        "Architecture"
+    )
+
+    st.write(
+        "↓"
+    )
+
+    st.write(
+        "Structural Model"
+    )
+
+    st.write(
+        "↓"
+    )
+
+    st.write(
+        "Engineering Proposal"
     )
 
     st.write(
@@ -1791,14 +2060,6 @@ elif page == "Engineer Review":
         "Engineer Approval"
     )
 
-    st.write(
-        "↓"
-    )
-
-    st.write(
-        "Final Structural Output"
-    )
-
 
 # ============================================================
 # REPORTS & DRAWINGS
@@ -1812,8 +2073,7 @@ elif page == "Reports & Drawings":
 
     st.info(
         "Final Structural Drawings, BBS, BOQ, PDF "
-        "and DXF output will be developed after "
-        "the structural design pipeline."
+        "and DXF generation will be added later."
     )
 
 
@@ -1824,9 +2084,9 @@ elif page == "Reports & Drawings":
 st.sidebar.divider()
 
 st.sidebar.caption(
-    "RAZASTR BUILD 6"
+    "RAZASTR BUILD 7"
 )
 
 st.sidebar.caption(
-    "Architecture Element Detection Engine"
+    "Structural Building Model Engine"
 )

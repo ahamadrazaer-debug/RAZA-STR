@@ -6,14 +6,16 @@ import math
 import json
 import zipfile
 import io
+import traceback
+
 
 # =========================================================
 # RAZASTR
-# BUILD 20
-# ENGINEER REVIEW + FINAL PACKAGE HARDENING
+# BUILD 21
+# RUNTIME STABILITY + FULL REGRESSION FIX
 # =========================================================
 
-APP_VERSION = "BUILD 20 - ENGINEER REVIEW + FINAL PACKAGE HARDENING"
+APP_VERSION = "BUILD 21 - RUNTIME STABILITY + FULL REGRESSION FIX"
 
 DISCLAIMER = (
     "PRELIMINARY — ENGINEER VERIFICATION REQUIRED\n"
@@ -22,16 +24,21 @@ DISCLAIMER = (
     "must be verified and approved by a qualified structural engineer."
 )
 
+
 # =========================================================
 # OPTIONAL LIBRARIES
 # =========================================================
 
 try:
     import ezdxf
+
     EZDXF_AVAILABLE = True
-except Exception:
+    EZDXF_ERROR = ""
+except Exception as exc:
     ezdxf = None
     EZDXF_AVAILABLE = False
+    EZDXF_ERROR = str(exc)
+
 
 try:
     from reportlab.lib.pagesizes import A4
@@ -48,8 +55,10 @@ try:
     from reportlab.lib.units import mm
 
     REPORTLAB_AVAILABLE = True
-except Exception:
+    REPORTLAB_ERROR = ""
+except Exception as exc:
     REPORTLAB_AVAILABLE = False
+    REPORTLAB_ERROR = str(exc)
 
 
 # =========================================================
@@ -60,6 +69,7 @@ st.set_page_config(
     page_title="RAZASTR - Structural Engineering",
     page_icon="🏗️",
     layout="wide",
+    initial_sidebar_state="expanded",
 )
 
 
@@ -82,6 +92,7 @@ DEFAULT_DESIGN_INPUTS = {
     "number_of_floors": 2,
 }
 
+
 DEFAULT_FOUNDATION_INPUTS = {
     "sbc": 150.0,
     "foundation_depth": 1.50,
@@ -94,6 +105,7 @@ DEFAULT_FOUNDATION_INPUTS = {
     "concrete_grade": "M25",
     "steel_grade": "Fe500",
 }
+
 
 DEFAULT_BBS_INPUTS = {
     "beam_main_dia": 16,
@@ -122,6 +134,7 @@ DEFAULT_BBS_INPUTS = {
     "clear_cover_footing": 0.050,
 }
 
+
 DEFAULT_BOQ_INPUTS = {
     "concrete_rate": 7500.0,
     "steel_rate": 75000.0,
@@ -140,7 +153,14 @@ def safe_float(value, default=0.0):
     try:
         if value is None or value == "":
             return float(default)
-        return float(value)
+
+        result = float(value)
+
+        if not math.isfinite(result):
+            return float(default)
+
+        return result
+
     except Exception:
         return float(default)
 
@@ -152,8 +172,15 @@ def safe_int(value, default=0):
         return int(default)
 
 
+def now_string():
+    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
 def unique_sorted(values, tolerance=1e-6):
     clean = []
+
+    if not isinstance(values, (list, tuple)):
+        return clean
 
     for value in values:
         try:
@@ -164,7 +191,10 @@ def unique_sorted(values, tolerance=1e-6):
         if not math.isfinite(value):
             continue
 
-        if not any(abs(value - old) <= tolerance for old in clean):
+        if not any(
+            abs(value - old) <= tolerance
+            for old in clean
+        ):
             clean.append(value)
 
     return sorted(clean)
@@ -175,14 +205,15 @@ def first_existing(data, keys, default=None):
         return default
 
     for key in keys:
-        if key in data and data[key] not in (None, "", []):
-            return data[key]
+        try:
+            value = data.get(key)
+
+            if value is not None and value != "" and value != []:
+                return value
+        except Exception:
+            pass
 
     return default
-
-
-def now_string():
-    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
 
 def grid_label(index):
@@ -191,8 +222,7 @@ def grid_label(index):
     except Exception:
         n = 0
 
-    if n < 0:
-        n = 0
+    n = max(0, n)
 
     result = ""
 
@@ -209,17 +239,34 @@ def grid_label(index):
 
 
 def steel_unit_weight(diameter_mm):
-    d = safe_float(diameter_mm)
-    return (d * d) / 162.0
+    diameter = safe_float(diameter_mm)
+
+    if diameter <= 0:
+        return 0.0
+
+    return (diameter * diameter) / 162.0
+
+
+def safe_json(data):
+    try:
+        return json.dumps(
+            data,
+            indent=2,
+            default=str,
+        )
+    except Exception:
+        return json.dumps(
+            {"error": "JSON serialization failed"},
+            indent=2,
+        )
 
 
 # =========================================================
 # SESSION STATE
 # =========================================================
 
-def init_state():
-
-    defaults = {
+def default_state():
+    return {
         "projects": [],
         "current_project": None,
 
@@ -238,6 +285,7 @@ def init_state():
         "boq_inputs": DEFAULT_BOQ_INPUTS.copy(),
 
         "architecture_files": [],
+
         "dxf_analysis_result": {},
         "architecture_detection_result": {},
 
@@ -263,7 +311,7 @@ def init_state():
         "engineer_review_data": {
             "engineer_name": "",
             "engineer_registration": "",
-            "review_date": "",
+            "review_date": datetime.now().date().isoformat(),
             "status": "Pending Engineer Review",
             "remarks": "",
             "approve_structural_model": False,
@@ -283,7 +331,13 @@ def init_state():
 
         "last_sync_time": None,
         "last_qa_time": None,
+
+        "runtime_errors": [],
     }
+
+
+def init_state():
+    defaults = default_state()
 
     for key, value in defaults.items():
         if key not in st.session_state:
@@ -291,14 +345,23 @@ def init_state():
 
 
 def sanitize_state():
-
-    if not isinstance(st.session_state.get("projects"), list):
-        st.session_state.projects = []
-
-    if not isinstance(st.session_state.get("architecture_files"), list):
-        st.session_state.architecture_files = []
+    list_keys = [
+        "projects",
+        "architecture_files",
+        "qa_history",
+        "approval_history",
+        "revision_history",
+        "final_package_history",
+        "runtime_errors",
+    ]
 
     dict_keys = [
+        "material_data",
+        "soil_data",
+        "design_inputs",
+        "foundation_inputs",
+        "bbs_inputs",
+        "boq_inputs",
         "dxf_analysis_result",
         "architecture_detection_result",
         "structural_model",
@@ -315,24 +378,32 @@ def sanitize_state():
         "bbs_model",
         "boq_model",
         "qa_model",
+        "engineer_review_data",
         "package_validation",
     ]
 
+    for key in list_keys:
+        if not isinstance(
+            st.session_state.get(key),
+            list,
+        ):
+            st.session_state[key] = []
+
     for key in dict_keys:
-        if not isinstance(st.session_state.get(key), dict):
+        if not isinstance(
+            st.session_state.get(key),
+            dict,
+        ):
             st.session_state[key] = {}
 
-    if not isinstance(st.session_state.get("qa_history"), list):
-        st.session_state.qa_history = []
+    # Repair missing engineer review fields.
+    review_defaults = default_state()[
+        "engineer_review_data"
+    ]
 
-    if not isinstance(st.session_state.get("approval_history"), list):
-        st.session_state.approval_history = []
-
-    if not isinstance(st.session_state.get("revision_history"), list):
-        st.session_state.revision_history = []
-
-    if not isinstance(st.session_state.get("final_package_history"), list):
-        st.session_state.final_package_history = []
+    for key, value in review_defaults.items():
+        if key not in st.session_state.engineer_review_data:
+            st.session_state.engineer_review_data[key] = value
 
 
 init_state()
@@ -340,18 +411,54 @@ sanitize_state()
 
 
 # =========================================================
+# RUNTIME ERROR LOGGER
+# =========================================================
+
+def record_runtime_error(context, exc):
+    record = {
+        "timestamp": now_string(),
+        "context": str(context),
+        "error_type": type(exc).__name__,
+        "message": str(exc),
+        "traceback": traceback.format_exc(),
+    }
+
+    st.session_state.runtime_errors.append(record)
+
+    # Keep only latest 10 runtime errors.
+    st.session_state.runtime_errors = (
+        st.session_state.runtime_errors[-10:]
+    )
+
+
+def safe_call(function, context, default=None):
+    try:
+        return function()
+    except Exception as exc:
+        record_runtime_error(context, exc)
+        return default
+
+
+# =========================================================
 # PROJECT ENGINE
 # =========================================================
 
 def create_project(name):
-
-    name = str(name).strip()
+    name = str(name or "").strip()
 
     if not name:
-        name = f"RAZASTR Project {len(st.session_state.projects) + 1}"
+        name = (
+            f"RAZASTR Project "
+            f"{len(st.session_state.projects) + 1:02d}"
+        )
 
     project = {
-        "id": f"PRJ-{datetime.now().strftime('%Y%m%d%H%M%S')}",
+        "id": (
+            "PRJ-"
+            + datetime.now().strftime(
+                "%Y%m%d%H%M%S%f"
+            )
+        ),
         "name": name,
         "created_at": now_string(),
         "updated_at": now_string(),
@@ -364,23 +471,34 @@ def create_project(name):
 
 
 def get_current_project():
-
-    current_id = st.session_state.get("current_project")
+    current_id = st.session_state.get(
+        "current_project"
+    )
 
     if current_id:
         for project in st.session_state.projects:
-            if project.get("id") == current_id:
+            if (
+                isinstance(project, dict)
+                and project.get("id") == current_id
+            ):
                 return project
 
     if st.session_state.projects:
-        st.session_state.current_project = st.session_state.projects[0].get("id")
-        return st.session_state.projects[0]
+        project = st.session_state.projects[0]
 
-    return create_project("RAZASTR Project 01")
+        if isinstance(project, dict):
+            st.session_state.current_project = (
+                project.get("id")
+            )
+
+        return project
+
+    return create_project(
+        "RAZASTR Project 01"
+    )
 
 
 def touch_project():
-
     project = get_current_project()
 
     if isinstance(project, dict):
@@ -388,50 +506,86 @@ def touch_project():
 
 
 # =========================================================
-# FILE HELPERS
+# FILE ENGINE
 # =========================================================
 
 def save_uploaded_file(uploaded_file):
-
     if uploaded_file is None:
         return None
 
     try:
-        suffix = os.path.splitext(uploaded_file.name)[1]
+        original_name = str(
+            getattr(
+                uploaded_file,
+                "name",
+                "architecture.dxf",
+            )
+        )
 
-        temp_dir = tempfile.mkdtemp(prefix="razastr_")
+        suffix = os.path.splitext(
+            original_name
+        )[1]
+
+        temp_dir = tempfile.mkdtemp(
+            prefix="razastr_"
+        )
+
+        safe_name = os.path.basename(
+            original_name
+        )
 
         path = os.path.join(
             temp_dir,
-            uploaded_file.name,
+            safe_name,
         )
 
-        with open(path, "wb") as file:
-            file.write(uploaded_file.getbuffer())
+        file_bytes = uploaded_file.getbuffer()
 
-        metadata = {
-            "id": f"FILE-{datetime.now().strftime('%Y%m%d%H%M%S%f')}",
-            "name": uploaded_file.name,
+        with open(path, "wb") as file:
+            file.write(file_bytes)
+
+        return {
+            "id": (
+                "FILE-"
+                + datetime.now().strftime(
+                    "%Y%m%d%H%M%S%f"
+                )
+            ),
+            "name": safe_name,
             "path": path,
             "size": os.path.getsize(path),
-            "type": uploaded_file.type,
+            "type": getattr(
+                uploaded_file,
+                "type",
+                "",
+            ),
             "uploaded_at": now_string(),
-            "suffix": suffix,
+            "suffix": suffix.lower(),
         }
 
-        return metadata
-
     except Exception as exc:
-        st.error(f"File save error: {exc}")
+        record_runtime_error(
+            "save_uploaded_file",
+            exc,
+        )
+
+        st.error(
+            f"File save error: {exc}"
+        )
+
         return None
 
 
 def latest_architecture_file():
+    files = st.session_state.get(
+        "architecture_files",
+        [],
+    )
 
-    if not st.session_state.architecture_files:
+    if not files:
         return None
 
-    return st.session_state.architecture_files[-1]
+    return files[-1]
 
 
 # =========================================================
@@ -439,7 +593,6 @@ def latest_architecture_file():
 # =========================================================
 
 def extract_dxf_geometry(path):
-
     result = {
         "available": False,
         "file_path": path,
@@ -453,12 +606,23 @@ def extract_dxf_geometry(path):
         "message": "",
     }
 
-    if not path or not os.path.exists(path):
-        result["message"] = "DXF file not found."
+    if not path:
+        result["message"] = (
+            "DXF file path is empty."
+        )
+        return result
+
+    if not os.path.exists(path):
+        result["message"] = (
+            "DXF file not found."
+        )
         return result
 
     if not EZDXF_AVAILABLE:
-        result["message"] = "ezdxf is not installed."
+        result["message"] = (
+            "ezdxf is unavailable: "
+            + EZDXF_ERROR
+        )
         return result
 
     try:
@@ -467,115 +631,182 @@ def extract_dxf_geometry(path):
 
         x_values = []
         y_values = []
-
         counts = {}
 
         for entity in msp:
-
-            entity_type = entity.dxftype()
-
-            counts[entity_type] = counts.get(entity_type, 0) + 1
-
             try:
+                entity_type = entity.dxftype()
+
+                counts[entity_type] = (
+                    counts.get(
+                        entity_type,
+                        0,
+                    )
+                    + 1
+                )
 
                 if entity_type == "LINE":
-
                     start = entity.dxf.start
                     end = entity.dxf.end
 
-                    x_values.extend([float(start.x), float(end.x)])
-                    y_values.extend([float(start.y), float(end.y)])
+                    x_values.extend(
+                        [
+                            float(start.x),
+                            float(end.x),
+                        ]
+                    )
+
+                    y_values.extend(
+                        [
+                            float(start.y),
+                            float(end.y),
+                        ]
+                    )
 
                 elif entity_type == "LWPOLYLINE":
-
                     for point in entity.get_points():
-                        x_values.append(float(point[0]))
-                        y_values.append(float(point[1]))
+                        x_values.append(
+                            float(point[0])
+                        )
+                        y_values.append(
+                            float(point[1])
+                        )
 
                 elif entity_type == "POLYLINE":
-
                     for vertex in entity.vertices:
                         location = vertex.dxf.location
-                        x_values.append(float(location.x))
-                        y_values.append(float(location.y))
+
+                        x_values.append(
+                            float(location.x)
+                        )
+
+                        y_values.append(
+                            float(location.y)
+                        )
 
                 elif entity_type == "INSERT":
-
                     point = entity.dxf.insert
-                    x_values.append(float(point.x))
-                    y_values.append(float(point.y))
+
+                    x_values.append(
+                        float(point.x)
+                    )
+
+                    y_values.append(
+                        float(point.y)
+                    )
 
                 elif entity_type == "POINT":
-
                     point = entity.dxf.location
-                    x_values.append(float(point.x))
-                    y_values.append(float(point.y))
 
-                elif entity_type in ("CIRCLE", "ARC"):
+                    x_values.append(
+                        float(point.x)
+                    )
 
+                    y_values.append(
+                        float(point.y)
+                    )
+
+                elif entity_type in (
+                    "CIRCLE",
+                    "ARC",
+                ):
                     center = entity.dxf.center
-                    x_values.append(float(center.x))
-                    y_values.append(float(center.y))
+
+                    x_values.append(
+                        float(center.x)
+                    )
+
+                    y_values.append(
+                        float(center.y)
+                    )
 
             except Exception:
-                pass
+                # One malformed entity must not crash
+                # the complete DXF import.
+                continue
 
         x_values = [
-            value for value in x_values
+            value
+            for value in x_values
             if math.isfinite(value)
         ]
 
         y_values = [
-            value for value in y_values
+            value
+            for value in y_values
             if math.isfinite(value)
         ]
 
-        if x_values and y_values:
+        extents = {}
 
-            result["model_extents"] = {
+        if x_values and y_values:
+            extents = {
                 "xmin": min(x_values),
                 "xmax": max(x_values),
                 "ymin": min(y_values),
                 "ymax": max(y_values),
             }
 
-        result["available"] = True
-        result["entity_counts"] = counts
-        result["x_values"] = x_values
-        result["y_values"] = y_values
-        result["entities_processed"] = sum(counts.values())
-        result["message"] = "DXF geometry extracted successfully."
+        result.update(
+            {
+                "available": True,
+                "entity_counts": counts,
+                "x_values": x_values,
+                "y_values": y_values,
+                "entities_processed": sum(
+                    counts.values()
+                ),
+                "model_extents": extents,
+                "message": (
+                    "DXF geometry extracted "
+                    "successfully."
+                ),
+            }
+        )
 
         return result
 
     except Exception as exc:
+        record_runtime_error(
+            "extract_dxf_geometry",
+            exc,
+        )
 
-        result["message"] = f"DXF extraction failed: {exc}"
+        result["message"] = (
+            f"DXF extraction failed: {exc}"
+        )
 
         return result
 
 
 def cluster_coordinates(values, tolerance=0.02):
+    numbers = []
 
-    values = sorted(
-        [
-            safe_float(v)
-            for v in values
-            if math.isfinite(safe_float(v))
-        ]
-    )
+    for value in values or []:
+        number = safe_float(
+            value,
+            None,
+        )
+
+        if number is not None:
+            numbers.append(number)
+
+    numbers.sort()
 
     clusters = []
 
-    for value in values:
-
+    for value in numbers:
         if not clusters:
             clusters.append([value])
             continue
 
         current = clusters[-1]
 
-        if abs(value - sum(current) / len(current)) <= tolerance:
+        center = (
+            sum(current) / len(current)
+        )
+
+        if abs(value - center) <= tolerance:
             current.append(value)
         else:
             clusters.append([value])
@@ -588,25 +819,26 @@ def cluster_coordinates(values, tolerance=0.02):
 
 
 def coordinate_frequency(values, tolerance=0.02):
+    numbers = []
 
-    values = [
-        safe_float(v)
-        for v in values
-        if math.isfinite(safe_float(v))
-    ]
+    for value in values or []:
+        number = safe_float(
+            value,
+            None,
+        )
+
+        if number is not None:
+            numbers.append(number)
 
     clusters = []
 
-    for value in values:
-
+    for value in numbers:
         matched = False
 
         for cluster in clusters:
-
             center = cluster["center"]
 
             if abs(value - center) <= tolerance:
-
                 cluster["values"].append(value)
 
                 cluster["center"] = (
@@ -618,7 +850,6 @@ def coordinate_frequency(values, tolerance=0.02):
                 break
 
         if not matched:
-
             clusters.append(
                 {
                     "center": value,
@@ -627,33 +858,57 @@ def coordinate_frequency(values, tolerance=0.02):
             )
 
     clusters.sort(
-        key=lambda item: len(item["values"]),
+        key=lambda item: len(
+            item["values"]
+        ),
         reverse=True,
     )
 
     return [
         {
-            "coordinate": round(item["center"], 6),
-            "frequency": len(item["values"]),
+            "coordinate": round(
+                item["center"],
+                6,
+            ),
+            "frequency": len(
+                item["values"]
+            ),
         }
         for item in clusters
     ]
 
 
 def derive_grid_candidates_from_dxf():
+    dxf = st.session_state.get(
+        "dxf_analysis_result",
+        {},
+    )
 
-    dxf = st.session_state.get("dxf_analysis_result", {})
+    x_values = dxf.get(
+        "x_values",
+        [],
+    )
 
-    x_values = dxf.get("x_values", [])
-    y_values = dxf.get("y_values", [])
+    y_values = dxf.get(
+        "y_values",
+        [],
+    )
 
     if not x_values or not y_values:
-        return [], [], "DXF geometry unavailable"
+        return (
+            [],
+            [],
+            "DXF geometry unavailable",
+        )
 
-    x_freq = coordinate_frequency(x_values)
-    y_freq = coordinate_frequency(y_values)
+    x_freq = coordinate_frequency(
+        x_values
+    )
 
-    # Strong candidates: coordinates appearing multiple times.
+    y_freq = coordinate_frequency(
+        y_values
+    )
+
     x_candidates = [
         item["coordinate"]
         for item in x_freq
@@ -666,19 +921,19 @@ def derive_grid_candidates_from_dxf():
         if item["frequency"] >= 2
     ]
 
-    # Use clustered geometry only as fallback.
     if len(x_candidates) < 2:
-        x_candidates = cluster_coordinates(x_values)
+        x_candidates = cluster_coordinates(
+            x_values
+        )
 
     if len(y_candidates) < 2:
-        y_candidates = cluster_coordinates(y_values)
-
-    x_candidates = unique_sorted(x_candidates)
-    y_candidates = unique_sorted(y_candidates)
+        y_candidates = cluster_coordinates(
+            y_values
+        )
 
     return (
-        x_candidates,
-        y_candidates,
+        unique_sorted(x_candidates),
+        unique_sorted(y_candidates),
         "DXF geometry frequency / coordinate clustering",
     )
 
@@ -688,30 +943,41 @@ def derive_grid_candidates_from_dxf():
 # =========================================================
 
 def extract_xy_from_item(item):
-
     if not isinstance(item, dict):
         return None, None
 
     x = first_existing(
         item,
-        ["x", "X", "x_coord", "x_coordinate", "grid_x"],
-        None,
+        [
+            "x",
+            "X",
+            "x_coord",
+            "x_coordinate",
+            "grid_x",
+        ],
     )
 
     y = first_existing(
         item,
-        ["y", "Y", "y_coord", "y_coordinate", "grid_y"],
-        None,
+        [
+            "y",
+            "Y",
+            "y_coord",
+            "y_coordinate",
+            "grid_y",
+        ],
     )
 
     if x is None or y is None:
         return None, None
 
-    return safe_float(x), safe_float(y)
+    return (
+        safe_float(x),
+        safe_float(y),
+    )
 
 
 def extract_coordinates_from_model(model):
-
     x_values = []
     y_values = []
 
@@ -726,30 +992,34 @@ def extract_coordinates_from_model(model):
         "points",
         "members",
     ]:
-
         items = model.get(key)
 
         if not isinstance(items, list):
             continue
 
         for item in items:
-
-            x, y = extract_xy_from_item(item)
+            x, y = extract_xy_from_item(
+                item
+            )
 
             if x is not None and y is not None:
                 x_values.append(x)
                 y_values.append(y)
 
-    return unique_sorted(x_values), unique_sorted(y_values)
+    return (
+        unique_sorted(x_values),
+        unique_sorted(y_values),
+    )
 
 
 def normalize_grid_model():
+    existing = st.session_state.get(
+        "grid_model",
+        {},
+    )
 
-    existing = st.session_state.get("grid_model", {})
-
-    # -----------------------------------------------------
-    # 1. Existing valid grid has highest priority
-    # -----------------------------------------------------
+    if not isinstance(existing, dict):
+        existing = {}
 
     x_lines = first_existing(
         existing,
@@ -775,47 +1045,50 @@ def normalize_grid_model():
         [],
     )
 
-    x_lines = unique_sorted(x_lines or [])
-    y_lines = unique_sorted(y_lines or [])
+    x_lines = unique_sorted(
+        x_lines or []
+    )
 
-    source = existing.get("source", "existing")
+    y_lines = unique_sorted(
+        y_lines or []
+    )
 
-    # -----------------------------------------------------
-    # 2. Column model
-    # -----------------------------------------------------
+    source = existing.get(
+        "source",
+        "existing",
+    )
 
-    if len(x_lines) < 2 or len(y_lines) < 2:
+    # Existing valid grid remains authoritative.
+    if len(x_lines) >= 2 and len(y_lines) >= 2:
+        source = existing.get(
+            "source",
+            "existing_verified",
+        )
 
+    else:
         cx, cy = extract_coordinates_from_model(
-            st.session_state.get("column_model", {})
+            st.session_state.get(
+                "column_model",
+                {},
+            )
         )
 
         if len(cx) >= 2 and len(cy) >= 2:
-
             x_lines = cx
             y_lines = cy
             source = "column_model"
 
-    # -----------------------------------------------------
-    # 3. DXF geometry
-    # -----------------------------------------------------
-
     if len(x_lines) < 2 or len(y_lines) < 2:
-
-        dx, dy, dsource = derive_grid_candidates_from_dxf()
+        dx, dy, dsource = (
+            derive_grid_candidates_from_dxf()
+        )
 
         if len(dx) >= 2 and len(dy) >= 2:
-
             x_lines = dx
             y_lines = dy
             source = dsource
 
-    # -----------------------------------------------------
-    # 4. Architecture detection
-    # -----------------------------------------------------
-
     if len(x_lines) < 2 or len(y_lines) < 2:
-
         ax, ay = extract_coordinates_from_model(
             st.session_state.get(
                 "architecture_detection_result",
@@ -824,17 +1097,11 @@ def normalize_grid_model():
         )
 
         if len(ax) >= 2 and len(ay) >= 2:
-
             x_lines = ax
             y_lines = ay
             source = "architecture_detection"
 
-    # -----------------------------------------------------
-    # 5. Structural model
-    # -----------------------------------------------------
-
     if len(x_lines) < 2 or len(y_lines) < 2:
-
         sx, sy = extract_coordinates_from_model(
             st.session_state.get(
                 "structural_model",
@@ -843,7 +1110,6 @@ def normalize_grid_model():
         )
 
         if len(sx) >= 2 and len(sy) >= 2:
-
             x_lines = sx
             y_lines = sy
             source = "structural_model"
@@ -852,34 +1118,53 @@ def normalize_grid_model():
     y_lines = unique_sorted(y_lines)
 
     x_spans = [
-        round(x_lines[i + 1] - x_lines[i], 4)
-        for i in range(len(x_lines) - 1)
+        round(
+            x_lines[i + 1] - x_lines[i],
+            4,
+        )
+        for i in range(
+            len(x_lines) - 1
+        )
     ]
 
     y_spans = [
-        round(y_lines[i + 1] - y_lines[i], 4)
-        for i in range(len(y_lines) - 1)
+        round(
+            y_lines[i + 1] - y_lines[i],
+            4,
+        )
+        for i in range(
+            len(y_lines) - 1
+        )
     ]
 
     model = {
+        **existing,
+
         "x_lines": x_lines,
         "y_lines": y_lines,
+
         "x_coordinates": x_lines,
         "y_coordinates": y_lines,
+
         "grid_x": x_lines,
         "grid_y": y_lines,
+
         "x_count": len(x_lines),
         "y_count": len(y_lines),
+
         "x_labels": [
             grid_label(i)
             for i in range(len(x_lines))
         ],
+
         "y_labels": [
             str(i + 1)
             for i in range(len(y_lines))
         ],
+
         "x_spans": x_spans,
         "y_spans": y_spans,
+
         "source": source,
         "synchronized_at": now_string(),
     }
@@ -894,16 +1179,24 @@ def normalize_grid_model():
 # =========================================================
 
 def build_slab_from_grid():
+    grid = st.session_state.get(
+        "grid_model",
+        {},
+    )
 
-    grid = st.session_state.get("grid_model", {})
+    x = grid.get(
+        "x_lines",
+        [],
+    )
 
-    x = grid.get("x_lines", [])
-    y = grid.get("y_lines", [])
+    y = grid.get(
+        "y_lines",
+        [],
+    )
 
     panels = []
 
     if len(x) < 2 or len(y) < 2:
-
         model = {
             "classification": None,
             "classification_status": "Missing",
@@ -920,12 +1213,14 @@ def build_slab_from_grid():
     panel_no = 1
 
     for ix in range(len(x) - 1):
-
-        lx = abs(x[ix + 1] - x[ix])
+        lx = abs(
+            x[ix + 1] - x[ix]
+        )
 
         for iy in range(len(y) - 1):
-
-            ly = abs(y[iy + 1] - y[iy])
+            ly = abs(
+                y[iy + 1] - y[iy]
+            )
 
             if min(lx, ly) <= 0:
                 continue
@@ -933,7 +1228,9 @@ def build_slab_from_grid():
             long_span = max(lx, ly)
             short_span = min(lx, ly)
 
-            ratio = long_span / short_span
+            ratio = (
+                long_span / short_span
+            )
 
             classification = (
                 "One-Way"
@@ -944,13 +1241,33 @@ def build_slab_from_grid():
             panels.append(
                 {
                     "id": f"S{panel_no}",
-                    "x_grid": f"{grid_label(ix)}-{grid_label(ix + 1)}",
-                    "y_grid": f"{iy + 1}-{iy + 2}",
-                    "x_span": round(lx, 3),
-                    "y_span": round(ly, 3),
-                    "long_span": round(long_span, 3),
-                    "short_span": round(short_span, 3),
-                    "ratio": round(ratio, 3),
+                    "x_grid": (
+                        f"{grid_label(ix)}-"
+                        f"{grid_label(ix + 1)}"
+                    ),
+                    "y_grid": (
+                        f"{iy + 1}-{iy + 2}"
+                    ),
+                    "x_span": round(
+                        lx,
+                        3,
+                    ),
+                    "y_span": round(
+                        ly,
+                        3,
+                    ),
+                    "long_span": round(
+                        long_span,
+                        3,
+                    ),
+                    "short_span": round(
+                        short_span,
+                        3,
+                    ),
+                    "ratio": round(
+                        ratio,
+                        3,
+                    ),
                     "classification": classification,
                 }
             )
@@ -958,28 +1275,38 @@ def build_slab_from_grid():
             panel_no += 1
 
     classifications = [
-        panel["classification"]
+        panel.get(
+            "classification"
+        )
         for panel in panels
     ]
 
     if classifications:
-
-        if all(value == "One-Way" for value in classifications):
+        if all(
+            value == "One-Way"
+            for value in classifications
+        ):
             overall = "One-Way"
 
-        elif all(value == "Two-Way" for value in classifications):
+        elif all(
+            value == "Two-Way"
+            for value in classifications
+        ):
             overall = "Two-Way"
 
         else:
-            overall = "Mixed One-Way / Two-Way"
-
+            overall = (
+                "Mixed One-Way / Two-Way"
+            )
     else:
         overall = None
 
     model = {
         "classification": overall,
         "classification_status": (
-            "Available" if panels else "Missing"
+            "Available"
+            if panels
+            else "Missing"
         ),
         "panels": panels,
         "panel_count": len(panels),
@@ -993,40 +1320,64 @@ def build_slab_from_grid():
 
 
 # =========================================================
-# FOUNDATION ENGINE
+# FOUNDATION
 # =========================================================
 
 def normalize_foundation_model():
-
     model = st.session_state.get(
         "foundation_model",
         {},
     )
 
-    inputs = st.session_state.foundation_inputs
+    if not isinstance(model, dict):
+        model = {}
+
+    inputs = st.session_state.get(
+        "foundation_inputs",
+        DEFAULT_FOUNDATION_INPUTS,
+    )
 
     sbc = safe_float(
         first_existing(
             model,
-            ["sbc", "soil_bearing_capacity"],
-            inputs.get("sbc", 150.0),
+            [
+                "sbc",
+                "soil_bearing_capacity",
+            ],
+            inputs.get(
+                "sbc",
+                150.0,
+            ),
         ),
-        inputs.get("sbc", 150.0),
+        inputs.get(
+            "sbc",
+            150.0,
+        ),
     )
 
     foundations = model.get(
         "foundations",
-        model.get("footings", []),
+        model.get(
+            "footings",
+            [],
+        ),
     )
 
-    if not isinstance(foundations, list):
+    if not isinstance(
+        foundations,
+        list,
+    ):
         foundations = []
 
     normalized = []
 
-    for index, item in enumerate(foundations):
-
-        if not isinstance(item, dict):
+    for index, item in enumerate(
+        foundations
+    ):
+        if not isinstance(
+            item,
+            dict,
+        ):
             continue
 
         design_load = safe_float(
@@ -1045,7 +1396,10 @@ def normalize_foundation_model():
         area = safe_float(
             first_existing(
                 item,
-                ["area", "footing_area"],
+                [
+                    "area",
+                    "footing_area",
+                ],
                 0.0,
             )
         )
@@ -1062,8 +1416,13 @@ def normalize_foundation_model():
             )
         )
 
-        if pressure <= 0 and area > 0:
-            pressure = design_load / area
+        if (
+            pressure <= 0
+            and area > 0
+        ):
+            pressure = (
+                design_load / area
+            )
 
         normalized.append(
             {
@@ -1078,40 +1437,48 @@ def normalize_foundation_model():
                 "sbc": sbc,
                 "sbc_check": (
                     "PASS"
-                    if pressure <= sbc and sbc > 0
+                    if (
+                        pressure <= sbc
+                        and sbc > 0
+                    )
                     else "FAIL"
                 ),
             }
         )
 
-    model = {
+    result = {
         **model,
         "sbc": sbc,
         "foundations": normalized,
         "footings": normalized,
-        "foundation_count": len(normalized),
+        "foundation_count": len(
+            normalized
+        ),
         "sbc_valid": sbc > 0,
         "normalized_at": now_string(),
     }
 
-    st.session_state.foundation_model = model
+    st.session_state.foundation_model = result
 
-    return model
+    return result
 
 
 # =========================================================
-# BBS ENGINE
+# BBS
 # =========================================================
 
 def normalize_bbs_row(row, index):
-
     if not isinstance(row, dict):
         row = {}
 
     diameter = safe_float(
         first_existing(
             row,
-            ["diameter", "dia", "bar_dia"],
+            [
+                "diameter",
+                "dia",
+                "bar_dia",
+            ],
             0,
         )
     )
@@ -1141,22 +1508,39 @@ def normalize_bbs_row(row, index):
         )
     )
 
+    calculated_total_length = (
+        number * cut_length
+    )
+
     total_length = safe_float(
         first_existing(
             row,
             ["total_length"],
-            number * cut_length,
-        )
+            calculated_total_length,
+        ),
+        calculated_total_length,
     )
 
-    weight_per_m = steel_unit_weight(diameter)
+    weight_per_m = steel_unit_weight(
+        diameter
+    )
+
+    calculated_weight = (
+        total_length
+        * weight_per_m
+    )
 
     total_weight = safe_float(
         first_existing(
             row,
-            ["total_weight", "steel_weight", "weight"],
-            total_length * weight_per_m,
-        )
+            [
+                "total_weight",
+                "steel_weight",
+                "weight",
+            ],
+            calculated_weight,
+        ),
+        calculated_weight,
     )
 
     return {
@@ -1167,11 +1551,17 @@ def normalize_bbs_row(row, index):
         ),
         "member_type": row.get(
             "member_type",
-            row.get("type", "General"),
+            row.get(
+                "type",
+                "General",
+            ),
         ),
         "member_id": row.get(
             "member_id",
-            row.get("member", ""),
+            row.get(
+                "member",
+                "",
+            ),
         ),
         "diameter": diameter,
         "spacing": row.get(
@@ -1191,11 +1581,13 @@ def normalize_bbs_row(row, index):
 
 
 def normalize_bbs_model():
-
     model = st.session_state.get(
         "bbs_model",
         {},
     )
+
+    if not isinstance(model, dict):
+        model = {}
 
     rows = model.get(
         "rows",
@@ -1208,51 +1600,71 @@ def normalize_bbs_model():
         ),
     )
 
-    if not isinstance(rows, list):
+    if not isinstance(
+        rows,
+        list,
+    ):
         rows = []
 
     normalized = [
-        normalize_bbs_row(row, index)
-        for index, row in enumerate(rows)
+        normalize_bbs_row(
+            row,
+            index,
+        )
+        for index, row in enumerate(
+            rows
+        )
     ]
 
     total_weight = sum(
-        safe_float(row.get("total_weight"))
+        safe_float(
+            row.get(
+                "total_weight"
+            )
+        )
         for row in normalized
     )
 
     total_length = sum(
-        safe_float(row.get("total_length"))
+        safe_float(
+            row.get(
+                "total_length"
+            )
+        )
         for row in normalized
     )
 
-    model = {
+    result = {
         **model,
         "rows": normalized,
         "bars": normalized,
         "schedule": normalized,
-        "bar_count": len(normalized),
+        "bar_count": len(
+            normalized
+        ),
         "total_length": total_length,
         "total_weight": total_weight,
         "steel_weight": total_weight,
         "normalized_at": now_string(),
     }
 
-    st.session_state.bbs_model = model
+    st.session_state.bbs_model = result
 
-    return model
+    return result
 
 
 # =========================================================
-# BOQ ENGINE
+# BOQ
 # =========================================================
 
 def normalize_boq_model():
-
     model = st.session_state.get(
         "boq_model",
         {},
     )
+
+    if not isinstance(model, dict):
+        model = {}
 
     items = model.get(
         "items",
@@ -1262,37 +1674,37 @@ def normalize_boq_model():
         ),
     )
 
-    if not isinstance(items, list):
+    if not isinstance(
+        items,
+        list,
+    ):
         items = []
 
     bbs = normalize_bbs_model()
 
     bbs_steel = safe_float(
-        bbs.get("total_weight")
+        bbs.get(
+            "total_weight"
+        )
     )
 
     normalized = []
-
     steel_seen = False
 
-    for index, item in enumerate(items):
-
-        if not isinstance(item, dict):
+    for index, item in enumerate(
+        items
+    ):
+        if not isinstance(
+            item,
+            dict,
+        ):
             continue
 
-        code = item.get(
-            "item_code",
-            f"BOQ-{index + 1:03d}",
-        )
-
-        description = item.get(
-            "description",
-            "Structural Item",
-        )
-
-        unit = item.get(
-            "unit",
-            "Nos",
+        description = str(
+            item.get(
+                "description",
+                "Structural Item",
+            )
         )
 
         quantity = safe_float(
@@ -1309,22 +1721,32 @@ def normalize_boq_model():
             )
         )
 
-        if "steel" in description.lower():
-
+        if (
+            "steel" in
+            description.lower()
+        ):
             if steel_seen:
                 continue
 
             quantity = bbs_steel
             steel_seen = True
 
-        amount = quantity * rate
+        amount = (
+            quantity * rate
+        )
 
         normalized.append(
             {
                 **item,
-                "item_code": code,
+                "item_code": item.get(
+                    "item_code",
+                    f"BOQ-{index + 1:03d}",
+                ),
                 "description": description,
-                "unit": unit,
+                "unit": item.get(
+                    "unit",
+                    "Nos",
+                ),
                 "quantity": quantity,
                 "rate": rate,
                 "amount": amount,
@@ -1332,50 +1754,67 @@ def normalize_boq_model():
         )
 
     total_amount = sum(
-        safe_float(item.get("amount"))
+        safe_float(
+            item.get(
+                "amount"
+            )
+        )
         for item in normalized
     )
 
-    model = {
+    result = {
         **model,
         "items": normalized,
         "boq_items": normalized,
-        "item_count": len(normalized),
+        "item_count": len(
+            normalized
+        ),
         "total_amount": total_amount,
         "bbs_steel_source_weight": bbs_steel,
         "normalized_at": now_string(),
     }
 
-    st.session_state.boq_model = model
+    st.session_state.boq_model = result
 
-    return model
+    return result
 
 
 # =========================================================
-# DRAWING ENGINE NORMALIZATION
+# DRAWING MODEL
 # =========================================================
 
 def normalize_drawing_model():
-
     model = st.session_state.get(
         "structural_drawing_model",
         {},
     )
+
+    if not isinstance(
+        model,
+        dict,
+    ):
+        model = {}
 
     sheets = model.get(
         "sheets",
         [],
     )
 
-    if not isinstance(sheets, list):
+    if not isinstance(
+        sheets,
+        list,
+    ):
         sheets = []
 
+    # Do not replace existing drawing data.
+    # Only create standard framework when completely absent.
     if not sheets:
-
         sheets = [
             {
                 "sheet_no": "S-01",
-                "title": "COLUMN & GRID LAYOUT",
+                "title": (
+                    "COLUMN & GRID LAYOUT"
+                ),
                 "status": "Preliminary",
             },
             {
@@ -1390,69 +1829,96 @@ def normalize_drawing_model():
             },
             {
                 "sheet_no": "S-04",
-                "title": "FOUNDATION LAYOUT",
+                "title": (
+                    "FOUNDATION LAYOUT"
+                ),
                 "status": "Preliminary",
             },
             {
                 "sheet_no": "S-05",
-                "title": "STAIR STRUCTURAL LAYOUT",
+                "title": (
+                    "STAIR STRUCTURAL LAYOUT"
+                ),
                 "status": "Preliminary",
             },
         ]
 
-    model = {
+    result = {
         **model,
         "sheets": sheets,
-        "sheet_count": len(sheets),
+        "sheet_count": len(
+            sheets
+        ),
         "status": "Preliminary",
         "disclaimer": DISCLAIMER,
         "normalized_at": now_string(),
     }
 
-    st.session_state.structural_drawing_model = model
+    st.session_state.structural_drawing_model = (
+        result
+    )
 
-    return model
+    return result
 
 
 # =========================================================
-# STRUCTURAL SYNCHRONIZATION
+# SYNCHRONIZATION
 # =========================================================
 
 def synchronize_structural_data():
+    try:
+        file_info = latest_architecture_file()
 
-    file_info = latest_architecture_file()
-
-    if file_info:
-
-        path = file_info.get("path")
-
-        if path and path.lower().endswith(".dxf"):
-
-            st.session_state.dxf_analysis_result = (
-                extract_dxf_geometry(path)
+        if file_info:
+            path = file_info.get(
+                "path"
             )
 
-    grid = normalize_grid_model()
-    slab = build_slab_from_grid()
-    foundation = normalize_foundation_model()
-    bbs = normalize_bbs_model()
-    boq = normalize_boq_model()
-    drawing = normalize_drawing_model()
+            if (
+                path
+                and path.lower().endswith(
+                    ".dxf"
+                )
+            ):
+                st.session_state.dxf_analysis_result = (
+                    extract_dxf_geometry(
+                        path
+                    )
+                )
 
-    st.session_state.last_sync_time = now_string()
+        grid = normalize_grid_model()
+        slab = build_slab_from_grid()
+        foundation = normalize_foundation_model()
+        bbs = normalize_bbs_model()
+        boq = normalize_boq_model()
+        drawing = normalize_drawing_model()
 
-    return {
-        "grid": grid,
-        "slab": slab,
-        "foundation": foundation,
-        "bbs": bbs,
-        "boq": boq,
-        "drawing": drawing,
-    }
+        st.session_state.last_sync_time = (
+            now_string()
+        )
+
+        touch_project()
+
+        return {
+            "grid": grid,
+            "slab": slab,
+            "foundation": foundation,
+            "bbs": bbs,
+            "boq": boq,
+            "drawing": drawing,
+        }
+
+    except Exception as exc:
+        record_runtime_error(
+            "synchronize_structural_data",
+            exc,
+        )
+
+        return None
 
 
 # =========================================================
-# QA ENGINE
+# QA
 # =========================================================
 
 def qa_issue(
@@ -1462,7 +1928,6 @@ def qa_issue(
     message,
     recommendation="",
 ):
-
     return {
         "severity": severity,
         "category": category,
@@ -1473,7 +1938,6 @@ def qa_issue(
 
 
 def run_full_qa():
-
     issues = []
 
     grid = normalize_grid_model()
@@ -1483,15 +1947,19 @@ def run_full_qa():
     boq = normalize_boq_model()
     drawing = normalize_drawing_model()
 
-    # -----------------------------------------------------
-    # GRID
-    # -----------------------------------------------------
+    x_lines = grid.get(
+        "x_lines",
+        [],
+    )
 
-    x_lines = grid.get("x_lines", [])
-    y_lines = grid.get("y_lines", [])
+    y_lines = grid.get(
+        "y_lines",
+        [],
+    )
+
+    # ---------------- GRID ----------------
 
     if len(x_lines) < 2:
-
         issues.append(
             qa_issue(
                 "CRITICAL",
@@ -1501,9 +1969,7 @@ def run_full_qa():
                 "Synchronize actual architectural/structural geometry.",
             )
         )
-
     elif len(x_lines) == 2:
-
         issues.append(
             qa_issue(
                 "WARNING",
@@ -1515,7 +1981,6 @@ def run_full_qa():
         )
 
     if len(y_lines) < 2:
-
         issues.append(
             qa_issue(
                 "CRITICAL",
@@ -1525,9 +1990,7 @@ def run_full_qa():
                 "Synchronize actual architectural/structural geometry.",
             )
         )
-
     elif len(y_lines) == 2:
-
         issues.append(
             qa_issue(
                 "WARNING",
@@ -1538,12 +2001,9 @@ def run_full_qa():
             )
         )
 
-    # -----------------------------------------------------
-    # SLAB
-    # -----------------------------------------------------
+    # ---------------- SLAB ----------------
 
     if not slab.get("panels"):
-
         issues.append(
             qa_issue(
                 "CRITICAL",
@@ -1553,9 +2013,9 @@ def run_full_qa():
                 "Generate valid slab panels from synchronized grid.",
             )
         )
-
-    elif not slab.get("classification"):
-
+    elif not slab.get(
+        "classification"
+    ):
         issues.append(
             qa_issue(
                 "CRITICAL",
@@ -1566,16 +2026,13 @@ def run_full_qa():
             )
         )
 
-    # -----------------------------------------------------
-    # FOUNDATION
-    # -----------------------------------------------------
+    # ---------------- FOUNDATION ----------------
 
     sbc = safe_float(
         foundation.get("sbc")
     )
 
     if sbc <= 0:
-
         issues.append(
             qa_issue(
                 "CRITICAL",
@@ -1586,32 +2043,38 @@ def run_full_qa():
             )
         )
 
-    foundations = foundation.get(
+    for item in foundation.get(
         "foundations",
         [],
-    )
-
-    for item in foundations:
-
+    ):
         pressure = safe_float(
-            item.get("soil_pressure")
+            item.get(
+                "soil_pressure"
+            )
         )
 
-        if sbc > 0 and pressure > sbc:
-
+        if (
+            sbc > 0
+            and pressure > sbc
+        ):
             issues.append(
                 qa_issue(
                     "CRITICAL",
                     "FOUNDATION",
-                    item.get("id", "FOUNDATION"),
-                    f"Soil pressure {pressure:.2f} exceeds SBC {sbc:.2f}.",
+                    item.get(
+                        "id",
+                        "FOUNDATION",
+                    ),
+                    (
+                        f"Soil pressure "
+                        f"{pressure:.2f} exceeds "
+                        f"SBC {sbc:.2f}."
+                    ),
                     "Increase footing size or revise structural design.",
                 )
             )
 
-    # -----------------------------------------------------
-    # BBS
-    # -----------------------------------------------------
+    # ---------------- BBS ----------------
 
     bbs_rows = bbs.get(
         "rows",
@@ -1619,7 +2082,6 @@ def run_full_qa():
     )
 
     if not bbs_rows:
-
         issues.append(
             qa_issue(
                 "WARNING",
@@ -1631,11 +2093,12 @@ def run_full_qa():
         )
 
     bbs_weight = safe_float(
-        bbs.get("total_weight")
+        bbs.get(
+            "total_weight"
+        )
     )
 
     if bbs_weight < 0:
-
         issues.append(
             qa_issue(
                 "CRITICAL",
@@ -1646,9 +2109,7 @@ def run_full_qa():
             )
         )
 
-    # -----------------------------------------------------
-    # BOQ
-    # -----------------------------------------------------
+    # ---------------- BOQ ----------------
 
     boq_items = boq.get(
         "items",
@@ -1656,7 +2117,6 @@ def run_full_qa():
     )
 
     if not boq_items:
-
         issues.append(
             qa_issue(
                 "WARNING",
@@ -1668,17 +2128,22 @@ def run_full_qa():
         )
 
     for item in boq_items:
-
         quantity = safe_float(
-            item.get("quantity")
+            item.get(
+                "quantity"
+            )
         )
 
         amount = safe_float(
-            item.get("amount")
+            item.get(
+                "amount"
+            )
         )
 
-        if quantity < 0 or amount < 0:
-
+        if (
+            quantity < 0
+            or amount < 0
+        ):
             issues.append(
                 qa_issue(
                     "CRITICAL",
@@ -1692,20 +2157,27 @@ def run_full_qa():
                 )
             )
 
-    # -----------------------------------------------------
-    # BBS ↔ BOQ
-    # -----------------------------------------------------
+    # ---------------- BBS ↔ BOQ ----------------
 
     steel_boq_values = [
-        safe_float(item.get("quantity"))
+        safe_float(
+            item.get(
+                "quantity"
+            )
+        )
         for item in boq_items
-        if "steel" in str(
-            item.get("description", "")
-        ).lower()
+        if (
+            "steel"
+            in str(
+                item.get(
+                    "description",
+                    "",
+                )
+            ).lower()
+        )
     ]
 
     if steel_boq_values:
-
         steel_boq = steel_boq_values[0]
 
         tolerance = max(
@@ -1713,24 +2185,28 @@ def run_full_qa():
             bbs_weight * 0.01,
         )
 
-        if abs(steel_boq - bbs_weight) > tolerance:
-
+        if (
+            abs(
+                steel_boq - bbs_weight
+            )
+            > tolerance
+        ):
             issues.append(
                 qa_issue(
                     "CRITICAL",
                     "BBS-BOQ",
                     "STEEL_WEIGHT",
                     (
-                        f"BBS steel {bbs_weight:.2f} kg "
-                        f"does not match BOQ steel {steel_boq:.2f} kg."
+                        f"BBS steel "
+                        f"{bbs_weight:.2f} kg "
+                        f"does not match BOQ "
+                        f"steel {steel_boq:.2f} kg."
                     ),
                     "Regenerate BOQ steel quantity from BBS.",
                 )
             )
 
-    # -----------------------------------------------------
-    # DRAWINGS
-    # -----------------------------------------------------
+    # ---------------- DRAWINGS ----------------
 
     sheets = drawing.get(
         "sheets",
@@ -1738,7 +2214,6 @@ def run_full_qa():
     )
 
     if len(sheets) < 5:
-
         issues.append(
             qa_issue(
                 "WARNING",
@@ -1749,20 +2224,22 @@ def run_full_qa():
             )
         )
 
-    # -----------------------------------------------------
-    # MATERIALS
-    # -----------------------------------------------------
+    # ---------------- MATERIAL ----------------
 
-    concrete_grade = st.session_state.material_data.get(
+    material = st.session_state.get(
+        "material_data",
+        {},
+    )
+
+    concrete_grade = material.get(
         "concrete_grade"
     )
 
-    steel_grade = st.session_state.material_data.get(
+    steel_grade = material.get(
         "steel_grade"
     )
 
     if not concrete_grade:
-
         issues.append(
             qa_issue(
                 "CRITICAL",
@@ -1774,7 +2251,6 @@ def run_full_qa():
         )
 
     if not steel_grade:
-
         issues.append(
             qa_issue(
                 "CRITICAL",
@@ -1785,14 +2261,16 @@ def run_full_qa():
             )
         )
 
-    # -----------------------------------------------------
-    # ENGINEER REVIEW
-    # -----------------------------------------------------
+    # ---------------- ENGINEER ----------------
 
-    review = st.session_state.engineer_review_data
+    review = st.session_state.get(
+        "engineer_review_data",
+        {},
+    )
 
-    if not review.get("engineer_name"):
-
+    if not review.get(
+        "engineer_name"
+    ):
         issues.append(
             qa_issue(
                 "WARNING",
@@ -1803,8 +2281,9 @@ def run_full_qa():
             )
         )
 
-    if not review.get("engineer_registration"):
-
+    if not review.get(
+        "engineer_registration"
+    ):
         issues.append(
             qa_issue(
                 "WARNING",
@@ -1818,26 +2297,31 @@ def run_full_qa():
     critical_count = sum(
         1
         for issue in issues
-        if issue["severity"] == "CRITICAL"
+        if issue.get(
+            "severity"
+        ) == "CRITICAL"
     )
 
     warning_count = sum(
         1
         for issue in issues
-        if issue["severity"] == "WARNING"
+        if issue.get(
+            "severity"
+        ) == "WARNING"
     )
 
     if critical_count > 0:
-
-        overall = "BLOCKED — CRITICAL ISSUES"
-
+        overall = (
+            "BLOCKED — CRITICAL ISSUES"
+        )
     elif warning_count > 0:
-
-        overall = "CONDITIONAL — REVIEW WARNINGS"
-
+        overall = (
+            "CONDITIONAL — REVIEW WARNINGS"
+        )
     else:
-
-        overall = "PASS — NO AUTOMATED QA WARNINGS"
+        overall = (
+            "PASS — NO AUTOMATED QA WARNINGS"
+        )
 
     qa = {
         "timestamp": now_string(),
@@ -1845,22 +2329,34 @@ def run_full_qa():
         "critical_count": critical_count,
         "warning_count": warning_count,
         "issues": issues,
-        "grid_source": grid.get("source"),
-        "grid_x_count": len(x_lines),
-        "grid_y_count": len(y_lines),
+        "grid_source": grid.get(
+            "source"
+        ),
+        "grid_x_count": len(
+            x_lines
+        ),
+        "grid_y_count": len(
+            y_lines
+        ),
         "slab_classification": slab.get(
             "classification"
         ),
         "foundation_sbc": sbc,
         "bbs_steel_weight": bbs_weight,
         "boq_total": safe_float(
-            boq.get("total_amount")
+            boq.get(
+                "total_amount"
+            )
         ),
-        "drawing_sheet_count": len(sheets),
+        "drawing_sheet_count": len(
+            sheets
+        ),
     }
 
     st.session_state.qa_model = qa
-    st.session_state.last_qa_time = now_string()
+    st.session_state.last_qa_time = (
+        now_string()
+    )
 
     st.session_state.qa_history.append(
         qa.copy()
@@ -1874,7 +2370,6 @@ def run_full_qa():
 # =========================================================
 
 def validate_final_package():
-
     qa = st.session_state.get(
         "qa_model",
         {},
@@ -1894,11 +2389,19 @@ def validate_final_package():
 
     checks = []
 
-    def check(name, condition, reason):
+    def check(
+        name,
+        condition,
+        reason,
+    ):
         checks.append(
             {
                 "check": name,
-                "status": "PASS" if condition else "FAIL",
+                "status": (
+                    "PASS"
+                    if condition
+                    else "FAIL"
+                ),
                 "reason": reason,
             }
         )
@@ -1912,52 +2415,85 @@ def validate_final_package():
     check(
         "QA critical count = 0",
         safe_int(
-            qa.get("critical_count")
+            qa.get(
+                "critical_count"
+            )
         ) == 0,
         "No automated critical issue may remain.",
     )
 
     check(
         "Grid X",
-        len(grid.get("x_lines", [])) >= 2,
+        len(
+            grid.get(
+                "x_lines",
+                [],
+            )
+        ) >= 2,
         "Minimum synchronized X grid required.",
     )
 
     check(
         "Grid Y",
-        len(grid.get("y_lines", [])) >= 2,
+        len(
+            grid.get(
+                "y_lines",
+                [],
+            )
+        ) >= 2,
         "Minimum synchronized Y grid required.",
     )
 
     check(
         "Slab classification",
-        bool(slab.get("classification")),
+        bool(
+            slab.get(
+                "classification"
+            )
+        ),
         "Valid slab classification required.",
     )
 
     check(
         "Foundation SBC",
         safe_float(
-            foundation.get("sbc")
+            foundation.get(
+                "sbc"
+            )
         ) > 0,
         "Verified SBC input required.",
     )
 
     check(
         "BBS",
-        len(bbs.get("rows", [])) > 0,
+        len(
+            bbs.get(
+                "rows",
+                [],
+            )
+        ) > 0,
         "BBS rows required.",
     )
 
     check(
         "BOQ",
-        len(boq.get("items", [])) > 0,
+        len(
+            boq.get(
+                "items",
+                [],
+            )
+        ) > 0,
         "BOQ items required.",
     )
 
     check(
         "Drawing sheets",
-        len(drawing.get("sheets", [])) >= 1,
+        len(
+            drawing.get(
+                "sheets",
+                [],
+            )
+        ) >= 1,
         "At least one structural drawing sheet required.",
     )
 
@@ -1988,7 +2524,9 @@ def validate_final_package():
     )
 
     all_pass = all(
-        item["status"] == "PASS"
+        item.get(
+            "status"
+        ) == "PASS"
         for item in checks
     )
 
@@ -1998,7 +2536,9 @@ def validate_final_package():
         "checks": checks,
     }
 
-    st.session_state.package_validation = validation
+    st.session_state.package_validation = (
+        validation
+    )
 
     return validation
 
@@ -2008,14 +2548,24 @@ def validate_final_package():
 # =========================================================
 
 def approval_gate_passed():
+    review = st.session_state.get(
+        "engineer_review_data",
+        {},
+    )
 
-    review = st.session_state.engineer_review_data
-    validation = st.session_state.package_validation
+    validation = st.session_state.get(
+        "package_validation",
+        {},
+    )
 
-    if not validation.get("all_pass"):
+    if not validation.get(
+        "all_pass"
+    ):
         return False
 
-    if review.get("status") != (
+    if review.get(
+        "status"
+    ) != (
         "Reviewed - Approved for Further Documentation"
     ):
         return False
@@ -2038,23 +2588,37 @@ def approval_gate_passed():
 # =========================================================
 
 def create_revision(reason):
+    reason = str(
+        reason or ""
+    ).strip()
+
+    if not reason:
+        return None
 
     revision_number = (
-        len(st.session_state.revision_history)
+        len(
+            st.session_state.revision_history
+        )
         + 1
     )
 
     revision = {
-        "revision": f"REV-{revision_number:02d}",
-        "timestamp": now_string(),
-        "reason": str(reason).strip(),
-        "qa_status": st.session_state.qa_model.get(
-            "overall",
-            "Not Run",
+        "revision": (
+            f"REV-{revision_number:02d}"
         ),
-        "engineer": st.session_state.engineer_review_data.get(
-            "engineer_name",
-            "",
+        "timestamp": now_string(),
+        "reason": reason,
+        "qa_status": (
+            st.session_state.qa_model.get(
+                "overall",
+                "Not Run",
+            )
+        ),
+        "engineer": (
+            st.session_state.engineer_review_data.get(
+                "engineer_name",
+                "",
+            )
         ),
     }
 
@@ -2062,9 +2626,10 @@ def create_revision(reason):
         revision
     )
 
-    # A revision invalidates final-package lock.
+    # Revision invalidates previous final package.
     st.session_state.package_locked = False
     st.session_state.final_package = None
+    st.session_state.package_validation = {}
 
     return revision
 
@@ -2073,9 +2638,14 @@ def create_revision(reason):
 # APPROVAL AUDIT
 # =========================================================
 
-def record_approval_action(action, remarks=""):
-
-    review = st.session_state.engineer_review_data
+def record_approval_action(
+    action,
+    remarks="",
+):
+    review = st.session_state.get(
+        "engineer_review_data",
+        {},
+    )
 
     record = {
         "timestamp": now_string(),
@@ -2103,32 +2673,38 @@ def record_approval_action(action, remarks=""):
 
 
 # =========================================================
-# FINAL PACKAGE BUILDER
+# FINAL PACKAGE
 # =========================================================
 
 def build_final_package():
-
     validation = validate_final_package()
 
-    if not validation.get("all_pass"):
-
-        return None, "Final package validation failed."
+    if not validation.get(
+        "all_pass"
+    ):
+        return (
+            None,
+            "Final package validation failed.",
+        )
 
     if not approval_gate_passed():
-
         return (
             None,
             "Engineer approval gate is not satisfied.",
         )
 
     revision = (
-        f"REV-{len(st.session_state.revision_history) + 1:02d}"
+        f"REV-"
+        f"{len(st.session_state.revision_history) + 1:02d}"
     )
 
     package = {
         "application": "RAZASTR",
         "version": APP_VERSION,
-        "package_type": "Preliminary Structural Engineering Package",
+        "package_type": (
+            "Preliminary Structural "
+            "Engineering Package"
+        ),
         "generated_at": now_string(),
         "revision": revision,
 
@@ -2144,20 +2720,61 @@ def build_final_package():
 
         "project": get_current_project(),
 
-        "grid_model": st.session_state.grid_model,
-        "structural_model": st.session_state.structural_model,
-        "column_model": st.session_state.column_model,
-        "beam_model": st.session_state.beam_model,
-        "slab_model": st.session_state.slab_model,
-        "stair_model": st.session_state.stair_model,
-        "foundation_model": st.session_state.foundation_model,
+        "design_inputs": (
+            st.session_state.design_inputs
+        ),
 
-        "drawing_model": st.session_state.structural_drawing_model,
+        "foundation_inputs": (
+            st.session_state.foundation_inputs
+        ),
 
-        "bbs_model": st.session_state.bbs_model,
-        "boq_model": st.session_state.boq_model,
+        "grid_model": (
+            st.session_state.grid_model
+        ),
 
-        "qa_model": st.session_state.qa_model,
+        "structural_model": (
+            st.session_state.structural_model
+        ),
+
+        "column_model": (
+            st.session_state.column_model
+        ),
+
+        "beam_model": (
+            st.session_state.beam_model
+        ),
+
+        "load_model": (
+            st.session_state.load_model
+        ),
+
+        "slab_model": (
+            st.session_state.slab_model
+        ),
+
+        "stair_model": (
+            st.session_state.stair_model
+        ),
+
+        "foundation_model": (
+            st.session_state.foundation_model
+        ),
+
+        "drawing_model": (
+            st.session_state.structural_drawing_model
+        ),
+
+        "bbs_model": (
+            st.session_state.bbs_model
+        ),
+
+        "boq_model": (
+            st.session_state.boq_model
+        ),
+
+        "qa_model": (
+            st.session_state.qa_model
+        ),
 
         "engineer_review": (
             st.session_state.engineer_review_data
@@ -2181,552 +2798,627 @@ def build_final_package():
         package
     )
 
-    return package, None
+    return (
+        package,
+        None,
+    )
 
 
 # =========================================================
-# PDF REPORT
+# PDF
 # =========================================================
 
 def generate_pdf_report():
-
     if not REPORTLAB_AVAILABLE:
-        return None, "reportlab is not installed."
+        return (
+            None,
+            "reportlab is not installed: "
+            + REPORTLAB_ERROR,
+        )
 
     package = st.session_state.get(
         "final_package"
     )
 
     if not package:
-        return None, "Final package is not available."
-
-    buffer = io.BytesIO()
-
-    document = SimpleDocTemplate(
-        buffer,
-        pagesize=A4,
-        rightMargin=15 * mm,
-        leftMargin=15 * mm,
-        topMargin=15 * mm,
-        bottomMargin=15 * mm,
-    )
-
-    styles = getSampleStyleSheet()
-
-    story = []
-
-    story.append(
-        Paragraph(
-            "RAZASTR — STRUCTURAL ENGINEERING PACKAGE",
-            styles["Title"],
+        return (
+            None,
+            "Final package is not available.",
         )
-    )
 
-    story.append(
-        Spacer(
-            1,
-            8,
+    try:
+        buffer = io.BytesIO()
+
+        document = SimpleDocTemplate(
+            buffer,
+            pagesize=A4,
+            rightMargin=15 * mm,
+            leftMargin=15 * mm,
+            topMargin=15 * mm,
+            bottomMargin=15 * mm,
         )
-    )
 
-    story.append(
-        Paragraph(
-            DISCLAIMER.replace(
-                "\n",
-                "<br/>",
-            ),
-            styles["Normal"],
-        )
-    )
-
-    story.append(
-        Spacer(
-            1,
-            12,
-        )
-    )
-
-    project = package.get(
-        "project",
-        {},
-    )
-
-    story.append(
-        Paragraph(
-            f"<b>Project:</b> {project.get('name', '')}",
-            styles["Normal"],
-        )
-    )
-
-    story.append(
-        Paragraph(
-            f"<b>Revision:</b> {package.get('revision', '')}",
-            styles["Normal"],
-        )
-    )
-
-    story.append(
-        Paragraph(
-            f"<b>Generated:</b> {package.get('generated_at', '')}",
-            styles["Normal"],
-        )
-    )
-
-    story.append(
-        Spacer(
-            1,
-            10,
-        )
-    )
-
-    qa = package.get(
-        "qa_model",
-        {},
-    )
-
-    qa_table = [
-        ["QA Parameter", "Value"],
-        [
-            "Overall",
-            qa.get("overall", ""),
-        ],
-        [
-            "Critical Issues",
-            str(qa.get("critical_count", 0)),
-        ],
-        [
-            "Warnings",
-            str(qa.get("warning_count", 0)),
-        ],
-        [
-            "Grid X",
-            str(qa.get("grid_x_count", 0)),
-        ],
-        [
-            "Grid Y",
-            str(qa.get("grid_y_count", 0)),
-        ],
-        [
-            "Slab",
-            str(
-                qa.get(
-                    "slab_classification",
-                    "",
-                )
-            ),
-        ],
-        [
-            "BBS Steel kg",
-            f"{safe_float(qa.get('bbs_steel_weight')):.2f}",
-        ],
-    ]
-
-    table = Table(
-        qa_table,
-        colWidths=[
-            65 * mm,
-            100 * mm,
-        ],
-    )
-
-    table.setStyle(
-        TableStyle(
-            [
-                (
-                    "GRID",
-                    (0, 0),
-                    (-1, -1),
-                    0.5,
-                    colors.grey,
-                ),
-                (
-                    "BACKGROUND",
-                    (0, 0),
-                    (-1, 0),
-                    colors.lightgrey,
-                ),
-                (
-                    "VALIGN",
-                    (0, 0),
-                    (-1, -1),
-                    "TOP",
-                ),
-            ]
-        )
-    )
-
-    story.append(table)
-
-    story.append(
-        Spacer(
-            1,
-            12,
-        )
-    )
-
-    review = package.get(
-        "engineer_review",
-        {},
-    )
-
-    story.append(
-        Paragraph(
-            "<b>Engineer Review</b>",
-            styles["Heading2"],
-        )
-    )
-
-    review_rows = [
-        [
-            "Engineer",
-            review.get(
-                "engineer_name",
-                "",
-            ),
-        ],
-        [
-            "Registration",
-            review.get(
-                "engineer_registration",
-                "",
-            ),
-        ],
-        [
-            "Review Date",
-            review.get(
-                "review_date",
-                "",
-            ),
-        ],
-        [
-            "Status",
-            review.get(
-                "status",
-                "",
-            ),
-        ],
-        [
-            "Remarks",
-            review.get(
-                "remarks",
-                "",
-            ),
-        ],
-    ]
-
-    review_table = Table(
-        review_rows,
-        colWidths=[
-            55 * mm,
-            110 * mm,
-        ],
-    )
-
-    review_table.setStyle(
-        TableStyle(
-            [
-                (
-                    "GRID",
-                    (0, 0),
-                    (-1, -1),
-                    0.5,
-                    colors.grey,
-                ),
-            ]
-        )
-    )
-
-    story.append(review_table)
-
-    story.append(
-        PageBreak()
-    )
-
-    story.append(
-        Paragraph(
-            "<b>Structural Drawing Sheets</b>",
-            styles["Heading2"],
-        )
-    )
-
-    for sheet in package.get(
-        "drawing_model",
-        {},
-    ).get(
-        "sheets",
-        [],
-    ):
+        styles = getSampleStyleSheet()
+        story = []
 
         story.append(
             Paragraph(
-                f"{sheet.get('sheet_no', '')} — "
-                f"{sheet.get('title', '')}",
+                "RAZASTR — STRUCTURAL ENGINEERING PACKAGE",
+                styles["Title"],
+            )
+        )
+
+        story.append(
+            Spacer(
+                1,
+                8,
+            )
+        )
+
+        story.append(
+            Paragraph(
+                DISCLAIMER.replace(
+                    "\n",
+                    "<br/>",
+                ),
                 styles["Normal"],
             )
         )
 
-    story.append(
-        Spacer(
-            1,
-            10,
+        story.append(
+            Spacer(
+                1,
+                12,
+            )
         )
-    )
 
-    story.append(
-        Paragraph(
-            "<b>Final Construction Notice</b>",
-            styles["Heading2"],
+        project = package.get(
+            "project",
+            {},
         )
-    )
 
-    story.append(
-        Paragraph(
-            "This package does not constitute automatic approval "
-            "for construction. Construction shall proceed only after "
-            "independent professional review, applicable statutory "
-            "approval, site verification, and qualified structural "
-            "engineer authorization.",
-            styles["Normal"],
+        story.append(
+            Paragraph(
+                f"<b>Project:</b> "
+                f"{project.get('name', '')}",
+                styles["Normal"],
+            )
         )
-    )
 
-    document.build(story)
+        story.append(
+            Paragraph(
+                f"<b>Revision:</b> "
+                f"{package.get('revision', '')}",
+                styles["Normal"],
+            )
+        )
 
-    buffer.seek(0)
+        story.append(
+            Paragraph(
+                f"<b>Generated:</b> "
+                f"{package.get('generated_at', '')}",
+                styles["Normal"],
+            )
+        )
 
-    return (
-        buffer.getvalue(),
-        None,
-    )
+        story.append(
+            Spacer(
+                1,
+                10,
+            )
+        )
+
+        qa = package.get(
+            "qa_model",
+            {},
+        )
+
+        qa_table = [
+            [
+                "QA Parameter",
+                "Value",
+            ],
+            [
+                "Overall",
+                qa.get(
+                    "overall",
+                    "",
+                ),
+            ],
+            [
+                "Critical Issues",
+                str(
+                    qa.get(
+                        "critical_count",
+                        0,
+                    )
+                ),
+            ],
+            [
+                "Warnings",
+                str(
+                    qa.get(
+                        "warning_count",
+                        0,
+                    )
+                ),
+            ],
+            [
+                "Grid X",
+                str(
+                    qa.get(
+                        "grid_x_count",
+                        0,
+                    )
+                ),
+            ],
+            [
+                "Grid Y",
+                str(
+                    qa.get(
+                        "grid_y_count",
+                        0,
+                    )
+                ),
+            ],
+            [
+                "Slab",
+                str(
+                    qa.get(
+                        "slab_classification",
+                        "",
+                    )
+                ),
+            ],
+            [
+                "BBS Steel kg",
+                f"{safe_float(qa.get('bbs_steel_weight')):.2f}",
+            ],
+        ]
+
+        table = Table(
+            qa_table,
+            colWidths=[
+                65 * mm,
+                100 * mm,
+            ],
+        )
+
+        table.setStyle(
+            TableStyle(
+                [
+                    (
+                        "GRID",
+                        (0, 0),
+                        (-1, -1),
+                        0.5,
+                        colors.grey,
+                    ),
+                    (
+                        "BACKGROUND",
+                        (0, 0),
+                        (-1, 0),
+                        colors.lightgrey,
+                    ),
+                    (
+                        "VALIGN",
+                        (0, 0),
+                        (-1, -1),
+                        "TOP",
+                    ),
+                ]
+            )
+        )
+
+        story.append(table)
+
+        story.append(
+            Spacer(
+                1,
+                12,
+            )
+        )
+
+        review = package.get(
+            "engineer_review",
+            {},
+        )
+
+        story.append(
+            Paragraph(
+                "<b>Engineer Review</b>",
+                styles["Heading2"],
+            )
+        )
+
+        review_rows = [
+            [
+                "Engineer",
+                review.get(
+                    "engineer_name",
+                    "",
+                ),
+            ],
+            [
+                "Registration",
+                review.get(
+                    "engineer_registration",
+                    "",
+                ),
+            ],
+            [
+                "Review Date",
+                review.get(
+                    "review_date",
+                    "",
+                ),
+            ],
+            [
+                "Status",
+                review.get(
+                    "status",
+                    "",
+                ),
+            ],
+            [
+                "Remarks",
+                review.get(
+                    "remarks",
+                    "",
+                ),
+            ],
+        ]
+
+        review_table = Table(
+            review_rows,
+            colWidths=[
+                55 * mm,
+                110 * mm,
+            ],
+        )
+
+        review_table.setStyle(
+            TableStyle(
+                [
+                    (
+                        "GRID",
+                        (0, 0),
+                        (-1, -1),
+                        0.5,
+                        colors.grey,
+                    ),
+                ]
+            )
+        )
+
+        story.append(
+            review_table
+        )
+
+        story.append(
+            PageBreak()
+        )
+
+        story.append(
+            Paragraph(
+                "<b>Structural Drawing Sheets</b>",
+                styles["Heading2"],
+            )
+        )
+
+        for sheet in package.get(
+            "drawing_model",
+            {},
+        ).get(
+            "sheets",
+            [],
+        ):
+            story.append(
+                Paragraph(
+                    (
+                        f"{sheet.get('sheet_no', '')} "
+                        f"— "
+                        f"{sheet.get('title', '')}"
+                    ),
+                    styles["Normal"],
+                )
+            )
+
+        story.append(
+            Spacer(
+                1,
+                10,
+            )
+        )
+
+        story.append(
+            Paragraph(
+                "<b>Final Construction Notice</b>",
+                styles["Heading2"],
+            )
+        )
+
+        story.append(
+            Paragraph(
+                "This package does not constitute automatic approval "
+                "for construction. Construction shall proceed only after "
+                "independent professional review, applicable statutory "
+                "approval, site verification, and qualified structural "
+                "engineer authorization.",
+                styles["Normal"],
+            )
+        )
+
+        document.build(
+            story
+        )
+
+        buffer.seek(0)
+
+        return (
+            buffer.getvalue(),
+            None,
+        )
+
+    except Exception as exc:
+        record_runtime_error(
+            "generate_pdf_report",
+            exc,
+        )
+
+        return (
+            None,
+            f"PDF generation failed: {exc}",
+        )
 
 
 # =========================================================
-# ZIP PACKAGE
+# ZIP
 # =========================================================
 
 def build_zip_package():
-
     package = st.session_state.get(
         "final_package"
     )
 
     if not package:
-        return None, "Final package not available."
-
-    buffer = io.BytesIO()
-
-    with zipfile.ZipFile(
-        buffer,
-        "w",
-        zipfile.ZIP_DEFLATED,
-    ) as archive:
-
-        archive.writestr(
-            "RAZASTR_FINAL_PACKAGE.json",
-            json.dumps(
-                package,
-                indent=2,
-                default=str,
-            ),
+        return (
+            None,
+            "Final package not available.",
         )
 
-        archive.writestr(
-            "DISCLAIMER.txt",
-            DISCLAIMER
-            + "\n\n"
-            + (
-                "NOT AUTOMATICALLY APPROVED FOR CONSTRUCTION."
-            ),
+    try:
+        buffer = io.BytesIO()
+
+        with zipfile.ZipFile(
+            buffer,
+            "w",
+            zipfile.ZIP_DEFLATED,
+        ) as archive:
+
+            archive.writestr(
+                "RAZASTR_FINAL_PACKAGE.json",
+                safe_json(package),
+            )
+
+            archive.writestr(
+                "DISCLAIMER.txt",
+                DISCLAIMER
+                + "\n\n"
+                + (
+                    "NOT AUTOMATICALLY APPROVED "
+                    "FOR CONSTRUCTION."
+                ),
+            )
+
+            archive.writestr(
+                "QA_REPORT.json",
+                safe_json(
+                    st.session_state.qa_model
+                ),
+            )
+
+            archive.writestr(
+                "ENGINEER_REVIEW.json",
+                safe_json(
+                    st.session_state.engineer_review_data
+                ),
+            )
+
+            archive.writestr(
+                "APPROVAL_HISTORY.json",
+                safe_json(
+                    st.session_state.approval_history
+                ),
+            )
+
+            archive.writestr(
+                "REVISION_HISTORY.json",
+                safe_json(
+                    st.session_state.revision_history
+                ),
+            )
+
+            archive.writestr(
+                "BBS.json",
+                safe_json(
+                    st.session_state.bbs_model
+                ),
+            )
+
+            archive.writestr(
+                "BOQ.json",
+                safe_json(
+                    st.session_state.boq_model
+                ),
+            )
+
+            archive.writestr(
+                "STRUCTURAL_DRAWINGS.json",
+                safe_json(
+                    st.session_state.structural_drawing_model
+                ),
+            )
+
+            architecture_file = (
+                latest_architecture_file()
+            )
+
+            if architecture_file:
+                path = architecture_file.get(
+                    "path"
+                )
+
+                if (
+                    path
+                    and os.path.exists(path)
+                ):
+                    try:
+                        archive.write(
+                            path,
+                            arcname=(
+                                "SOURCE/"
+                                + architecture_file.get(
+                                    "name",
+                                    "architecture.dxf",
+                                )
+                            ),
+                        )
+                    except Exception:
+                        pass
+
+        buffer.seek(0)
+
+        return (
+            buffer.getvalue(),
+            None,
         )
 
-        archive.writestr(
-            "QA_REPORT.json",
-            json.dumps(
-                st.session_state.qa_model,
-                indent=2,
-                default=str,
-            ),
+    except Exception as exc:
+        record_runtime_error(
+            "build_zip_package",
+            exc,
         )
 
-        archive.writestr(
-            "ENGINEER_REVIEW.json",
-            json.dumps(
-                st.session_state.engineer_review_data,
-                indent=2,
-                default=str,
-            ),
+        return (
+            None,
+            f"ZIP generation failed: {exc}",
         )
-
-        archive.writestr(
-            "APPROVAL_HISTORY.json",
-            json.dumps(
-                st.session_state.approval_history,
-                indent=2,
-                default=str,
-            ),
-        )
-
-        archive.writestr(
-            "REVISION_HISTORY.json",
-            json.dumps(
-                st.session_state.revision_history,
-                indent=2,
-                default=str,
-            ),
-        )
-
-        archive.writestr(
-            "BBS.json",
-            json.dumps(
-                st.session_state.bbs_model,
-                indent=2,
-                default=str,
-            ),
-        )
-
-        archive.writestr(
-            "BOQ.json",
-            json.dumps(
-                st.session_state.boq_model,
-                indent=2,
-                default=str,
-            ),
-        )
-
-        archive.writestr(
-            "STRUCTURAL_DRAWINGS.json",
-            json.dumps(
-                st.session_state.structural_drawing_model,
-                indent=2,
-                default=str,
-            ),
-        )
-
-        # Include original DXF when available.
-        architecture_file = latest_architecture_file()
-
-        if architecture_file:
-
-            path = architecture_file.get("path")
-
-            if (
-                path
-                and os.path.exists(path)
-            ):
-
-                try:
-
-                    archive.write(
-                        path,
-                        arcname=(
-                            "SOURCE/"
-                            + architecture_file.get(
-                                "name",
-                                "architecture.dxf",
-                            )
-                        ),
-                    )
-
-                except Exception:
-                    pass
-
-    buffer.seek(0)
-
-    return (
-        buffer.getvalue(),
-        None,
-    )
 
 
 # =========================================================
 # SIDEBAR
 # =========================================================
 
-st.sidebar.title("🏗️ RAZASTR")
-
-st.sidebar.caption(
-    APP_VERSION
-)
-
-st.sidebar.warning(
-    "PRELIMINARY — ENGINEER VERIFICATION REQUIRED"
-)
-
-page = st.sidebar.radio(
-    "NAVIGATION",
-    [
-        "Dashboard",
-        "Architecture",
-        "Grid & Slab",
-        "Structural Model",
-        "BBS & BOQ",
-        "Structural Drawings",
-        "QA",
-        "Engineer Approval",
-        "Final Package",
-        "Report",
-        "About",
-    ],
-    key="build20_navigation",
-)
-
-st.sidebar.divider()
-
-if st.sidebar.button(
-    "🔄 RUN FULL SYNCHRONIZATION",
-    key="build20_sync_button",
-    width="stretch",
-):
-
-    synchronize_structural_data()
-
-    st.sidebar.success(
-        "Structural data synchronized."
+def render_sidebar():
+    st.sidebar.title(
+        "🏗️ RAZASTR"
     )
 
-if st.sidebar.button(
-    "🧪 RUN QA NOW",
-    key="build20_qa_button",
-    width="stretch",
-):
+    st.sidebar.caption(
+        APP_VERSION
+    )
 
-    synchronize_structural_data()
-    qa = run_full_qa()
+    st.sidebar.warning(
+        "PRELIMINARY — ENGINEER VERIFICATION REQUIRED"
+    )
 
-    if qa["critical_count"] == 0:
-        st.sidebar.success(
-            f"QA CRITICAL = 0 | WARNINGS = {qa['warning_count']}"
-        )
-    else:
-        st.sidebar.error(
-            f"QA CRITICAL = {qa['critical_count']}"
-        )
+    page = st.sidebar.radio(
+        "NAVIGATION",
+        [
+            "Dashboard",
+            "Architecture",
+            "Grid & Slab",
+            "Structural Model",
+            "BBS & BOQ",
+            "Structural Drawings",
+            "QA",
+            "Engineer Approval",
+            "Final Package",
+            "Report",
+            "Diagnostics",
+            "About",
+        ],
+        key="build21_navigation",
+    )
+
+    st.sidebar.divider()
+
+    if st.sidebar.button(
+        "🔄 RUN FULL SYNCHRONIZATION",
+        key="build21_sync_button",
+        width="stretch",
+    ):
+        result = synchronize_structural_data()
+
+        if result:
+            st.sidebar.success(
+                "Structural data synchronized."
+            )
+        else:
+            st.sidebar.error(
+                "Synchronization failed. Check Diagnostics."
+            )
+
+    if st.sidebar.button(
+        "🧪 RUN QA NOW",
+        key="build21_qa_button",
+        width="stretch",
+    ):
+        result = synchronize_structural_data()
+
+        if result:
+            qa = run_full_qa()
+
+            if qa.get(
+                "critical_count",
+                0,
+            ) == 0:
+                st.sidebar.success(
+                    "QA CRITICAL = 0 | "
+                    f"WARNINGS = "
+                    f"{qa.get('warning_count', 0)}"
+                )
+            else:
+                st.sidebar.error(
+                    "QA CRITICAL = "
+                    f"{qa.get('critical_count', 0)}"
+                )
+        else:
+            st.sidebar.error(
+                "QA could not start."
+            )
+
+    return page
 
 
 # =========================================================
 # HEADER
 # =========================================================
 
-st.title("🏗️ RAZASTR")
+def render_header():
+    st.title("🏗️ RAZASTR")
 
-st.caption(
-    "Architecture → Structural Model → QA → Engineer Review → Final Package"
-)
+    st.caption(
+        "Architecture → Structural Model → "
+        "QA → Engineer Review → Final Package"
+    )
 
-st.info(
-    DISCLAIMER
-)
+    st.info(
+        DISCLAIMER
+    )
 
 
 # =========================================================
 # DASHBOARD
 # =========================================================
 
-if page == "Dashboard":
-
+def render_dashboard():
     project = get_current_project()
 
-    st.subheader("Project Dashboard")
+    st.subheader(
+        "Project Dashboard"
+    )
 
     c1, c2, c3, c4 = st.columns(4)
 
@@ -2770,24 +3462,29 @@ if page == "Dashboard":
 
     st.divider()
 
-    st.subheader("System Status")
+    st.subheader(
+        "System Status"
+    )
 
     status_data = {
         "DXF": bool(
             st.session_state.dxf_analysis_result
         ),
-        "Grid": len(
-            st.session_state.grid_model.get(
-                "x_lines",
-                [],
-            )
-        ) >= 2
-        and len(
-            st.session_state.grid_model.get(
-                "y_lines",
-                [],
-            )
-        ) >= 2,
+        "Grid": (
+            len(
+                st.session_state.grid_model.get(
+                    "x_lines",
+                    [],
+                )
+            ) >= 2
+            and
+            len(
+                st.session_state.grid_model.get(
+                    "y_lines",
+                    [],
+                )
+            ) >= 2
+        ),
         "Slab": bool(
             st.session_state.slab_model.get(
                 "classification"
@@ -2815,30 +3512,29 @@ if page == "Dashboard":
     }
 
     for name, status in status_data.items():
-
         st.write(
-            f"{'🟢' if status else '🔴'} **{name}**"
+            f"{'🟢' if status else '🔴'} "
+            f"**{name}**"
         )
 
     st.divider()
 
     st.write(
-        f"**Last Synchronization:** "
+        "**Last Synchronization:** "
         f"{st.session_state.last_sync_time or 'Not Run'}"
     )
 
     st.write(
-        f"**Last QA:** "
+        "**Last QA:** "
         f"{st.session_state.last_qa_time or 'Not Run'}"
     )
 
 
 # =========================================================
-# ARCHITECTURE
+# ARCHITECTURE PAGE
 # =========================================================
 
-elif page == "Architecture":
-
+def render_architecture():
     st.subheader(
         "Architecture Plan / DXF"
     )
@@ -2846,29 +3542,28 @@ elif page == "Architecture":
     uploaded = st.file_uploader(
         "Upload Architecture DXF",
         type=["dxf"],
-        key="build20_architecture_upload",
+        key="build21_architecture_upload",
     )
 
-    if uploaded:
-
+    if uploaded is not None:
         if st.button(
             "PROCESS DXF",
-            key="build20_process_dxf",
+            key="build21_process_dxf",
         ):
-
             metadata = save_uploaded_file(
                 uploaded
             )
 
             if metadata:
-
                 st.session_state.architecture_files.append(
                     metadata
                 )
 
                 st.session_state.dxf_analysis_result = (
                     extract_dxf_geometry(
-                        metadata["path"]
+                        metadata.get(
+                            "path"
+                        )
                     )
                 )
 
@@ -2879,9 +3574,8 @@ elif page == "Architecture":
     dxf = st.session_state.dxf_analysis_result
 
     if dxf:
-
         st.write(
-            f"**Status:** "
+            "**Status:** "
             f"{dxf.get('message', '')}"
         )
 
@@ -2915,7 +3609,12 @@ elif page == "Architecture":
             ),
         )
 
-        if dxf.get("model_extents"):
+        if dxf.get(
+            "model_extents"
+        ):
+            st.write(
+                "### Model Extents"
+            )
 
             st.json(
                 dxf.get(
@@ -2935,40 +3634,45 @@ elif page == "Architecture":
         )
 
     if st.session_state.architecture_files:
-
         st.write(
             "### Uploaded Architecture Files"
         )
 
-        for file_info in st.session_state.architecture_files:
-
+        for file_info in (
+            st.session_state.architecture_files
+        ):
             st.write(
-                f"📄 {file_info.get('name', '')} "
-                f"— {file_info.get('uploaded_at', '')}"
+                f"📄 "
+                f"{file_info.get('name', '')} "
+                f"— "
+                f"{file_info.get('uploaded_at', '')}"
             )
 
 
 # =========================================================
-# GRID & SLAB
+# GRID & SLAB PAGE
 # =========================================================
 
-elif page == "Grid & Slab":
-
+def render_grid_slab():
     st.subheader(
         "Grid & Slab Synchronization"
     )
 
     if st.button(
         "SYNC ACTUAL GRID FROM DXF / STRUCTURAL DATA",
-        key="build20_grid_sync",
+        key="build21_grid_sync",
         width="stretch",
     ):
+        result = synchronize_structural_data()
 
-        synchronize_structural_data()
-
-        st.success(
-            "Grid + slab synchronized."
-        )
+        if result:
+            st.success(
+                "Grid + slab synchronized."
+            )
+        else:
+            st.error(
+                "Synchronization failed."
+            )
 
     grid = normalize_grid_model()
     slab = build_slab_from_grid()
@@ -3006,11 +3710,12 @@ elif page == "Grid & Slab":
     )
 
     st.write(
-        f"**Grid Source:** {grid.get('source', '')}"
+        "**Grid Source:** "
+        f"{grid.get('source', '')}"
     )
 
     st.write(
-        f"**Slab Classification:** "
+        "**Slab Classification:** "
         f"{slab.get('classification', 'Missing')}"
     )
 
@@ -3036,8 +3741,9 @@ elif page == "Grid & Slab":
         )
     )
 
-    if slab.get("panels"):
-
+    if slab.get(
+        "panels"
+    ):
         st.dataframe(
             slab["panels"],
             width="stretch",
@@ -3048,13 +3754,13 @@ elif page == "Grid & Slab":
 # STRUCTURAL MODEL
 # =========================================================
 
-elif page == "Structural Model":
-
+def render_structural_model():
     st.subheader(
         "Structural Model"
     )
 
-    synchronize_structural_data()
+    if not st.session_state.last_sync_time:
+        synchronize_structural_data()
 
     model_status = [
         (
@@ -3090,7 +3796,6 @@ elif page == "Structural Model":
     ]
 
     for name, status in model_status:
-
         st.write(
             f"{'🟢' if status else '⚪'} "
             f"**{name}**"
@@ -3101,7 +3806,6 @@ elif page == "Structural Model":
     with st.expander(
         "Structural Model Data"
     ):
-
         st.json(
             st.session_state.structural_model
         )
@@ -3109,7 +3813,6 @@ elif page == "Structural Model":
     with st.expander(
         "Column Model"
     ):
-
         st.json(
             st.session_state.column_model
         )
@@ -3117,7 +3820,6 @@ elif page == "Structural Model":
     with st.expander(
         "Beam Model"
     ):
-
         st.json(
             st.session_state.beam_model
         )
@@ -3127,8 +3829,7 @@ elif page == "Structural Model":
 # BBS & BOQ
 # =========================================================
 
-elif page == "BBS & BOQ":
-
+def render_bbs_boq():
     st.subheader(
         "BBS + BOQ"
     )
@@ -3148,27 +3849,31 @@ elif page == "BBS & BOQ":
 
     c2.metric(
         "Steel Weight",
-        f"{safe_float(bbs.get('total_weight')):.2f} kg",
+        (
+            f"{safe_float(bbs.get('total_weight')):.2f} kg"
+        ),
     )
 
     c3.metric(
         "BOQ Total",
-        f"₹ {safe_float(boq.get('total_amount')):,.2f}",
+        (
+            f"₹ "
+            f"{safe_float(boq.get('total_amount')):,.2f}"
+        ),
     )
 
     st.write(
         "### Bar Bending Schedule"
     )
 
-    if bbs.get("rows"):
-
+    if bbs.get(
+        "rows"
+    ):
         st.dataframe(
             bbs["rows"],
             width="stretch",
         )
-
     else:
-
         st.warning(
             "No BBS rows available."
         )
@@ -3177,26 +3882,24 @@ elif page == "BBS & BOQ":
         "### Bill of Quantities"
     )
 
-    if boq.get("items"):
-
+    if boq.get(
+        "items"
+    ):
         st.dataframe(
             boq["items"],
             width="stretch",
         )
-
     else:
-
         st.warning(
             "No BOQ items available."
         )
 
 
 # =========================================================
-# STRUCTURAL DRAWINGS
+# DRAWINGS
 # =========================================================
 
-elif page == "Structural Drawings":
-
+def render_drawings():
     st.subheader(
         "Structural Drawing Package"
     )
@@ -3204,17 +3907,18 @@ elif page == "Structural Drawings":
     drawing = normalize_drawing_model()
 
     st.write(
-        f"**Status:** "
+        "**Status:** "
         f"{drawing.get('status', '')}"
     )
 
     st.write(
-        f"**Sheets:** "
+        "**Sheets:** "
         f"{drawing.get('sheet_count', 0)}"
     )
 
-    if drawing.get("sheets"):
-
+    if drawing.get(
+        "sheets"
+    ):
         st.dataframe(
             drawing["sheets"],
             width="stretch",
@@ -3226,40 +3930,46 @@ elif page == "Structural Drawings":
 
 
 # =========================================================
-# QA
+# QA PAGE
 # =========================================================
 
-elif page == "QA":
-
+def render_qa():
     st.subheader(
         "Structural QA + Consistency Validation"
     )
 
     if st.button(
         "RUN FULL STRUCTURAL QA",
-        key="build20_full_qa",
+        key="build21_full_qa",
         width="stretch",
     ):
+        result = synchronize_structural_data()
 
-        synchronize_structural_data()
-        qa = run_full_qa()
+        if result:
+            qa = run_full_qa()
 
-        if qa["critical_count"] == 0:
-
-            st.success(
-                f"CRITICAL = 0 | WARNINGS = {qa['warning_count']}"
-            )
-
+            if qa.get(
+                "critical_count",
+                0,
+            ) == 0:
+                st.success(
+                    "CRITICAL = 0 | "
+                    f"WARNINGS = "
+                    f"{qa.get('warning_count', 0)}"
+                )
+            else:
+                st.error(
+                    "CRITICAL = "
+                    f"{qa.get('critical_count', 0)}"
+                )
         else:
-
             st.error(
-                f"CRITICAL = {qa['critical_count']}"
+                "Synchronization failed."
             )
 
     qa = st.session_state.qa_model
 
     if qa:
-
         st.metric(
             "QA Status",
             qa.get(
@@ -3286,35 +3996,32 @@ elif page == "QA":
             ),
         )
 
-        if qa.get("issues"):
-
+        if qa.get(
+            "issues"
+        ):
             st.dataframe(
                 qa["issues"],
                 width="stretch",
             )
-
         else:
-
             st.success(
                 "NO AUTOMATED QA ISSUES DETECTED."
             )
 
     else:
-
         st.info(
             "Run FULL STRUCTURAL QA."
         )
 
     if st.session_state.qa_history:
-
         with st.expander(
             "QA History"
         ):
-
             history_rows = []
 
-            for item in st.session_state.qa_history:
-
+            for item in (
+                st.session_state.qa_history
+            ):
                 history_rows.append(
                     {
                         "Timestamp": item.get(
@@ -3346,8 +4053,7 @@ elif page == "QA":
 # ENGINEER APPROVAL
 # =========================================================
 
-elif page == "Engineer Approval":
-
+def render_engineer_approval():
     st.subheader(
         "👷 Engineer Review & Approval Gate"
     )
@@ -3362,39 +4068,45 @@ elif page == "Engineer Approval":
         "### Engineer Identity"
     )
 
-    review["engineer_name"] = st.text_input(
+    engineer_name = st.text_input(
         "Engineer Name",
-        value=review.get(
-            "engineer_name",
-            "",
+        value=str(
+            review.get(
+                "engineer_name",
+                "",
+            )
         ),
-        key="build20_engineer_name",
+        key="build21_engineer_name",
     )
 
-    review["engineer_registration"] = st.text_input(
+    engineer_registration = st.text_input(
         "Engineer Registration / License No.",
-        value=review.get(
-            "engineer_registration",
-            "",
+        value=str(
+            review.get(
+                "engineer_registration",
+                "",
+            )
         ),
-        key="build20_engineer_registration",
+        key="build21_engineer_registration",
     )
 
-    review["review_date"] = st.date_input(
+    review_date = st.date_input(
         "Review Date",
         value=(
             datetime.now().date()
         ),
-        key="build20_review_date",
-    ).isoformat()
+        key="build21_review_date",
+    )
 
-    review["remarks"] = st.text_area(
+    remarks = st.text_area(
         "Engineer Remarks",
-        value=review.get(
-            "remarks",
-            "",
+        value=str(
+            review.get(
+                "remarks",
+                "",
+            )
         ),
-        key="build20_engineer_remarks",
+        key="build21_engineer_remarks",
     )
 
     st.divider()
@@ -3403,47 +4115,51 @@ elif page == "Engineer Approval":
         "### Engineer Verification Checklist"
     )
 
-    review["approve_structural_model"] = st.checkbox(
+    approve_structural_model = st.checkbox(
         "I have reviewed the preliminary structural model.",
-        value=review.get(
-            "approve_structural_model",
-            False,
+        value=bool(
+            review.get(
+                "approve_structural_model",
+                False,
+            )
         ),
-        key="build20_approve_model",
+        key="build21_approve_model",
     )
 
-    review["approve_bbs"] = st.checkbox(
+    approve_bbs = st.checkbox(
         "I have reviewed the BBS.",
-        value=review.get(
-            "approve_bbs",
-            False,
+        value=bool(
+            review.get(
+                "approve_bbs",
+                False,
+            )
         ),
-        key="build20_approve_bbs",
+        key="build21_approve_bbs",
     )
 
-    review["approve_boq"] = st.checkbox(
+    approve_boq = st.checkbox(
         "I have reviewed the BOQ.",
-        value=review.get(
-            "approve_boq",
-            False,
+        value=bool(
+            review.get(
+                "approve_boq",
+                False,
+            )
         ),
-        key="build20_approve_boq",
+        key="build21_approve_boq",
     )
 
-    review["approve_drawings"] = st.checkbox(
+    approve_drawings = st.checkbox(
         "I have reviewed the structural drawings.",
-        value=review.get(
-            "approve_drawings",
-            False,
+        value=bool(
+            review.get(
+                "approve_drawings",
+                False,
+            )
         ),
-        key="build20_approve_drawings",
+        key="build21_approve_drawings",
     )
 
     st.divider()
-
-    st.write(
-        "### Approval Status"
-    )
 
     status_options = [
         "Pending Engineer Review",
@@ -3459,27 +4175,51 @@ elif page == "Engineer Approval":
     if current_status not in status_options:
         current_status = status_options[0]
 
-    review["status"] = st.selectbox(
+    status = st.selectbox(
         "Engineer Review Status",
         status_options,
         index=status_options.index(
             current_status
         ),
-        key="build20_review_status",
+        key="build21_review_status",
     )
+
+    # -----------------------------------------------------
+    # Save only when button is pressed.
+    # This avoids unnecessary state mutation.
+    # -----------------------------------------------------
 
     if st.button(
         "SAVE ENGINEER REVIEW",
-        key="build20_save_review",
+        key="build21_save_review",
         width="stretch",
     ):
+        review["engineer_name"] = (
+            engineer_name.strip()
+        )
+
+        review["engineer_registration"] = (
+            engineer_registration.strip()
+        )
+
+        review["review_date"] = (
+            review_date.isoformat()
+        )
+
+        review["remarks"] = remarks
+        review["approve_structural_model"] = (
+            approve_structural_model
+        )
+        review["approve_bbs"] = approve_bbs
+        review["approve_boq"] = approve_boq
+        review["approve_drawings"] = (
+            approve_drawings
+        )
+        review["status"] = status
 
         record_approval_action(
             "ENGINEER REVIEW SAVED",
-            review.get(
-                "remarks",
-                "",
-            ),
+            remarks,
         )
 
         touch_project()
@@ -3488,34 +4228,49 @@ elif page == "Engineer Approval":
             "Engineer review saved."
         )
 
-    if st.button(
-        "CREATE REVISION",
-        key="build20_create_revision",
-        width="stretch",
-    ):
+    # -----------------------------------------------------
+    # Revision form
+    # -----------------------------------------------------
 
-        revision_reason = st.text_input(
+    st.divider()
+
+    st.write(
+        "### Revision Control"
+    )
+
+    with st.form(
+        "build21_revision_form",
+        clear_on_submit=True,
+    ):
+        revision_reason = st.text_area(
             "Revision Reason",
-            key="build20_revision_reason",
+            placeholder=(
+                "Enter reason for revision..."
+            ),
+            key="build21_revision_reason",
         )
 
-        if revision_reason.strip():
+        create_revision_submit = st.form_submit_button(
+            "CREATE REVISION",
+            width="stretch",
+        )
 
+    if create_revision_submit:
+        if revision_reason.strip():
             revision = create_revision(
                 revision_reason
             )
 
-            record_approval_action(
-                "REVISION CREATED",
-                revision_reason,
-            )
+            if revision:
+                record_approval_action(
+                    "REVISION CREATED",
+                    revision_reason,
+                )
 
-            st.success(
-                f"{revision['revision']} created."
-            )
-
+                st.success(
+                    f"{revision['revision']} created."
+                )
         else:
-
             st.warning(
                 "Enter revision reason."
             )
@@ -3524,14 +4279,13 @@ elif page == "Engineer Approval":
 
     validation = validate_final_package()
 
-    if validation.get("all_pass"):
-
+    if validation.get(
+        "all_pass"
+    ):
         st.success(
             "FINAL PACKAGE VALIDATION = PASS"
         )
-
     else:
-
         st.warning(
             "FINAL PACKAGE VALIDATION = NOT READY"
         )
@@ -3545,34 +4299,27 @@ elif page == "Engineer Approval":
     )
 
     if approval_gate_passed():
-
         st.success(
             "ENGINEER APPROVAL GATE = PASS"
         )
-
     else:
-
         st.info(
             "ENGINEER APPROVAL GATE = NOT PASSED"
         )
 
     if st.session_state.approval_history:
-
         with st.expander(
             "Approval Audit Trail"
         ):
-
             st.dataframe(
                 st.session_state.approval_history,
                 width="stretch",
             )
 
     if st.session_state.revision_history:
-
         with st.expander(
             "Revision History"
         ):
-
             st.dataframe(
                 st.session_state.revision_history,
                 width="stretch",
@@ -3580,11 +4327,10 @@ elif page == "Engineer Approval":
 
 
 # =========================================================
-# FINAL PACKAGE
+# FINAL PACKAGE PAGE
 # =========================================================
 
-elif page == "Final Package":
-
+def render_final_package():
     st.subheader(
         "📦 Final Package Hardening"
     )
@@ -3599,16 +4345,22 @@ elif page == "Final Package":
 
     c1.metric(
         "Validation",
-        "PASS"
-        if validation.get("all_pass")
-        else "NOT READY",
+        (
+            "PASS"
+            if validation.get(
+                "all_pass"
+            )
+            else "NOT READY"
+        ),
     )
 
     c2.metric(
         "Engineer Gate",
-        "PASS"
-        if approval_gate_passed()
-        else "NOT PASSED",
+        (
+            "PASS"
+            if approval_gate_passed()
+            else "NOT PASSED"
+        ),
     )
 
     st.dataframe(
@@ -3622,40 +4374,39 @@ elif page == "Final Package":
     st.divider()
 
     if approval_gate_passed():
-
         if st.button(
             "🔒 BUILD & LOCK FINAL PACKAGE",
-            key="build20_lock_package",
+            key="build21_lock_package",
             width="stretch",
         ):
-
-            package, error = build_final_package()
+            package, error = (
+                build_final_package()
+            )
 
             if error:
-
                 st.error(error)
-
             else:
-
                 record_approval_action(
                     "FINAL PACKAGE BUILT AND LOCKED",
-                    "Final package generated after validation and engineer gate.",
+                    (
+                        "Final package generated "
+                        "after validation and "
+                        "engineer gate."
+                    ),
                 )
 
                 st.success(
                     "FINAL PACKAGE BUILT AND LOCKED."
                 )
-
     else:
-
         st.info(
-            "Complete QA + Engineer Approval Gate before final package generation."
+            "Complete QA + Engineer Approval Gate "
+            "before final package generation."
         )
 
     package = st.session_state.final_package
 
     if package:
-
         st.divider()
 
         st.success(
@@ -3687,10 +4438,8 @@ elif page == "Final Package":
             }
         )
 
-        package_json = json.dumps(
-            package,
-            indent=2,
-            default=str,
+        package_json = safe_json(
+            package
         )
 
         st.download_button(
@@ -3700,14 +4449,15 @@ elif page == "Final Package":
                 "RAZASTR_FINAL_PACKAGE.json"
             ),
             mime="application/json",
-            key="build20_download_json",
+            key="build21_download_json",
             width="stretch",
         )
 
-        zip_data, zip_error = build_zip_package()
+        zip_data, zip_error = (
+            build_zip_package()
+        )
 
         if zip_data:
-
             st.download_button(
                 "⬇️ DOWNLOAD COMPLETE PACKAGE ZIP",
                 data=zip_data,
@@ -3715,121 +4465,324 @@ elif page == "Final Package":
                     "RAZASTR_FINAL_PACKAGE.zip"
                 ),
                 mime="application/zip",
-                key="build20_download_zip",
+                key="build21_download_zip",
                 width="stretch",
             )
-
         elif zip_error:
-
-            st.warning(zip_error)
+            st.warning(
+                zip_error
+            )
 
     else:
-
         st.info(
             "Final package has not been generated."
         )
 
 
 # =========================================================
-# REPORT
+# REPORT PAGE
 # =========================================================
 
-elif page == "Report":
-
+def render_report():
     st.subheader(
         "📄 Final Structural Report"
     )
 
     if not st.session_state.final_package:
-
         st.warning(
             "Build and lock the final package first."
         )
+        return
 
+    pdf_data, pdf_error = (
+        generate_pdf_report()
+    )
+
+    if pdf_data:
+        st.success(
+            "PDF report generated."
+        )
+
+        st.download_button(
+            "⬇️ DOWNLOAD FINAL PDF REPORT",
+            data=pdf_data,
+            file_name=(
+                "RAZASTR_FINAL_STRUCTURAL_REPORT.pdf"
+            ),
+            mime="application/pdf",
+            key="build21_download_pdf",
+            width="stretch",
+        )
     else:
+        st.error(
+            pdf_error
+        )
 
-        pdf_data, pdf_error = generate_pdf_report()
+    st.divider()
 
-        if pdf_data:
+    package = (
+        st.session_state.final_package
+    )
 
-            st.success(
-                "PDF report generated."
-            )
+    st.write(
+        "### Package Summary"
+    )
 
-            st.download_button(
-                "⬇️ DOWNLOAD FINAL PDF REPORT",
-                data=pdf_data,
-                file_name=(
-                    "RAZASTR_FINAL_STRUCTURAL_REPORT.pdf"
-                ),
-                mime="application/pdf",
-                key="build20_download_pdf",
-                width="stretch",
-            )
+    st.json(
+        {
+            "Project": package.get(
+                "project",
+                {},
+            ).get(
+                "name",
+                "",
+            ),
+            "Revision": package.get(
+                "revision",
+                "",
+            ),
+            "QA": package.get(
+                "qa_model",
+                {},
+            ).get(
+                "overall",
+                "",
+            ),
+            "Engineer": package.get(
+                "engineer_review",
+                {},
+            ).get(
+                "engineer_name",
+                "",
+            ),
+            "Status": package.get(
+                "status",
+                "",
+            ),
+        }
+    )
 
-        else:
 
-            st.error(
-                pdf_error
-            )
+# =========================================================
+# DIAGNOSTICS
+# =========================================================
 
-        st.divider()
+def render_diagnostics():
+    st.subheader(
+        "🛠️ RAZASTR Runtime Diagnostics"
+    )
 
+    st.write(
+        "This page is intended for application testing "
+        "and runtime troubleshooting."
+    )
+
+    c1, c2, c3 = st.columns(3)
+
+    c1.metric(
+        "Python",
+        "Runtime",
+    )
+
+    c2.metric(
+        "ezdxf",
+        (
+            "AVAILABLE"
+            if EZDXF_AVAILABLE
+            else "UNAVAILABLE"
+        ),
+    )
+
+    c3.metric(
+        "ReportLab",
+        (
+            "AVAILABLE"
+            if REPORTLAB_AVAILABLE
+            else "UNAVAILABLE"
+        ),
+    )
+
+    st.divider()
+
+    st.write(
+        "### Application Information"
+    )
+
+    st.json(
+        {
+            "Application": "RAZASTR",
+            "Version": APP_VERSION,
+            "Streamlit": getattr(
+                st,
+                "__version__",
+                "unknown",
+            ),
+            "EZDXF Available": EZDXF_AVAILABLE,
+            "ReportLab Available": REPORTLAB_AVAILABLE,
+            "Project Count": len(
+                st.session_state.projects
+            ),
+            "Architecture Files": len(
+                st.session_state.architecture_files
+            ),
+            "QA History": len(
+                st.session_state.qa_history
+            ),
+            "Revision History": len(
+                st.session_state.revision_history
+            ),
+        }
+    )
+
+    if not EZDXF_AVAILABLE:
+        st.warning(
+            "ezdxf unavailable: "
+            + EZDXF_ERROR
+        )
+
+    if not REPORTLAB_AVAILABLE:
+        st.warning(
+            "reportlab unavailable: "
+            + REPORTLAB_ERROR
+        )
+
+    st.divider()
+
+    st.write(
+        "### Session-State Health"
+    )
+
+    health = {
+        "projects": isinstance(
+            st.session_state.projects,
+            list,
+        ),
+        "architecture_files": isinstance(
+            st.session_state.architecture_files,
+            list,
+        ),
+        "grid_model": isinstance(
+            st.session_state.grid_model,
+            dict,
+        ),
+        "structural_model": isinstance(
+            st.session_state.structural_model,
+            dict,
+        ),
+        "bbs_model": isinstance(
+            st.session_state.bbs_model,
+            dict,
+        ),
+        "boq_model": isinstance(
+            st.session_state.boq_model,
+            dict,
+        ),
+        "qa_model": isinstance(
+            st.session_state.qa_model,
+            dict,
+        ),
+        "engineer_review": isinstance(
+            st.session_state.engineer_review_data,
+            dict,
+        ),
+    }
+
+    for key, value in health.items():
         st.write(
-            "### Package Summary"
+            f"{'🟢' if value else '🔴'} "
+            f"**{key}**"
         )
 
-        package = st.session_state.final_package
+    st.divider()
 
-        st.json(
-            {
-                "Project": package.get(
-                    "project",
-                    {},
-                ).get(
-                    "name",
-                    "",
-                ),
-                "Revision": package.get(
-                    "revision",
-                    "",
-                ),
-                "QA": package.get(
-                    "qa_model",
-                    {},
-                ).get(
-                    "overall",
-                    "",
-                ),
-                "Engineer": package.get(
-                    "engineer_review",
-                    {},
-                ).get(
-                    "engineer_name",
-                    "",
-                ),
-                "Status": package.get(
-                    "status",
-                    "",
-                ),
-            }
+    st.write(
+        "### Runtime Errors"
+    )
+
+    errors = st.session_state.runtime_errors
+
+    if not errors:
+        st.success(
+            "NO RUNTIME ERRORS RECORDED."
         )
+    else:
+        st.error(
+            f"{len(errors)} runtime error(s) recorded."
+        )
+
+        for index, error in enumerate(
+            reversed(errors),
+            start=1,
+        ):
+            with st.expander(
+                f"Error {index} — "
+                f"{error.get('error_type', '')}"
+            ):
+                st.write(
+                    "**Context:** "
+                    f"{error.get('context', '')}"
+                )
+
+                st.write(
+                    "**Message:** "
+                    f"{error.get('message', '')}"
+                )
+
+                st.code(
+                    error.get(
+                        "traceback",
+                        "",
+                    )
+                )
+
+    st.divider()
+
+    if st.button(
+        "CLEAR DIAGNOSTIC ERRORS",
+        key="build21_clear_diagnostics",
+    ):
+        st.session_state.runtime_errors = []
+
+        st.success(
+            "Diagnostic error history cleared."
+        )
+
+    st.write(
+        "### Current State Snapshot"
+    )
+
+    snapshot = {
+        "current_project": (
+            st.session_state.current_project
+        ),
+        "last_sync": (
+            st.session_state.last_sync_time
+        ),
+        "last_qa": (
+            st.session_state.last_qa_time
+        ),
+        "package_locked": (
+            st.session_state.package_locked
+        ),
+        "qa": st.session_state.qa_model,
+    }
+
+    st.json(snapshot)
 
 
 # =========================================================
 # ABOUT
 # =========================================================
 
-elif page == "About":
-
+def render_about():
     st.subheader(
         "About RAZASTR"
     )
 
     st.write(
         """
-RAZASTR is a preliminary structural engineering automation
-platform intended to assist qualified engineers.
+RAZASTR is a preliminary structural engineering
+automation platform intended to assist qualified engineers.
 
 Workflow:
 
@@ -3864,7 +4817,6 @@ Architecture Plan
     ]
 
     for standard in standards:
-
         st.write(
             f"• {standard}"
         )
@@ -3877,4 +4829,77 @@ Architecture Plan
 
     st.caption(
         f"RAZASTR {APP_VERSION}"
+    )
+
+
+# =========================================================
+# MAIN APPLICATION
+# =========================================================
+
+def main():
+    page = render_sidebar()
+
+    render_header()
+
+    if page == "Dashboard":
+        render_dashboard()
+
+    elif page == "Architecture":
+        render_architecture()
+
+    elif page == "Grid & Slab":
+        render_grid_slab()
+
+    elif page == "Structural Model":
+        render_structural_model()
+
+    elif page == "BBS & BOQ":
+        render_bbs_boq()
+
+    elif page == "Structural Drawings":
+        render_drawings()
+
+    elif page == "QA":
+        render_qa()
+
+    elif page == "Engineer Approval":
+        render_engineer_approval()
+
+    elif page == "Final Package":
+        render_final_package()
+
+    elif page == "Report":
+        render_report()
+
+    elif page == "Diagnostics":
+        render_diagnostics()
+
+    elif page == "About":
+        render_about()
+
+
+# =========================================================
+# TOP-LEVEL RUNTIME PROTECTION
+# =========================================================
+
+try:
+    main()
+
+except Exception as exc:
+    record_runtime_error(
+        "TOP_LEVEL_APPLICATION",
+        exc,
+    )
+
+    st.error(
+        "RAZASTR encountered a runtime error."
+    )
+
+    st.warning(
+        "Open the Diagnostics page or copy the "
+        "traceback below for the next stability fix."
+    )
+
+    st.code(
+        traceback.format_exc()
     )

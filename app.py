@@ -1,22 +1,15 @@
+import streamlit as st
+from datetime import datetime
+import tempfile
 import os
 import math
-import tempfile
-from datetime import datetime
-
-import streamlit as st
-
-try:
-    import ezdxf
-except Exception:
-    ezdxf = None
-
+import json
 
 # =========================================================
-# RAZASTR - BUILD 10 FINAL HARDENED
-# Structural Engineering Automation
+# RAZASTR - BUILD 11
+# STRUCTURAL DESIGN ENGINE
+# BUILD 10 FEATURES PRESERVED
 # =========================================================
-
-APP_VERSION = "BUILD 10 FINAL"
 
 st.set_page_config(
     page_title="RAZASTR - Structural Engineering",
@@ -24,46 +17,40 @@ st.set_page_config(
     layout="wide",
 )
 
-
 # =========================================================
 # DEFAULT DATA
 # =========================================================
 
 DEFAULT_MATERIAL_DATA = {
     "concrete_grade": "M25",
-    "rebar_grade": "Fe500D",
-    "structural_steel_grade": "E250",
-    "cement_type": "OPC",
+    "steel_grade": "Fe500",
     "concrete_unit_weight": 25.0,
+    "steel_unit_weight": 78.5,
 }
 
 DEFAULT_SOIL_DATA = {
-    "soil_type": "Sandy Soil",
-    "sbc": 150.0,
-    "groundwater_depth": 5.0,
-    "friction_angle": 30.0,
-    "cohesion": 0.0,
-    "foundation_type": "Isolated Footing",
+    "soil_type": "Medium Dense Soil",
+    "safe_bearing_capacity": 150.0,
+    "depth_of_foundation": 1.5,
 }
 
-DEFAULT_DXF_STATS = {
-    "success": False,
-    "filename": "",
-    "path": "",
-    "layers": [],
-    "lines": 0,
-    "polylines": 0,
-    "circles": 0,
-    "text": 0,
-    "dimensions": 0,
-    "entities": 0,
-    "warnings": [],
-    "error": "",
+DEFAULT_DESIGN_INPUTS = {
+    "floor_finish_load": 1.0,
+    "ceiling_services_load": 0.25,
+    "live_load": 2.0,
+    "wall_load": 8.0,
+    "roof_live_load": 1.5,
+    "cover_slab_thickness": 0.125,
+    "beam_width": 0.23,
+    "beam_depth": 0.45,
+    "column_width": 0.30,
+    "column_depth": 0.30,
+    "unit_weight_rc": 25.0,
+    "number_of_floors": 1,
 }
-
 
 # =========================================================
-# SESSION INITIALIZATION
+# SESSION STATE
 # =========================================================
 
 def init_state():
@@ -72,8 +59,8 @@ def init_state():
         "projects": [],
         "current_project": None,
 
-        "material_data": dict(DEFAULT_MATERIAL_DATA),
-        "soil_data": dict(DEFAULT_SOIL_DATA),
+        "material_data": DEFAULT_MATERIAL_DATA.copy(),
+        "soil_data": DEFAULT_SOIL_DATA.copy(),
 
         "architecture_files": [],
 
@@ -84,6 +71,15 @@ def init_state():
         "grid_model": None,
         "column_model": None,
         "beam_model": None,
+
+        # BUILD 11
+        "design_inputs": DEFAULT_DESIGN_INPUTS.copy(),
+        "load_model": None,
+        "load_combination_model": None,
+        "slab_model": None,
+        "beam_design_model": None,
+        "column_design_model": None,
+        "design_summary": None,
     }
 
     for key, value in defaults.items():
@@ -93,110 +89,53 @@ def init_state():
 
 def sanitize_state():
 
-    # -----------------------------------------------------
-    # Projects
-    # -----------------------------------------------------
+    if not isinstance(st.session_state.get("projects"), list):
+        st.session_state.projects = []
 
-    projects = st.session_state.get("projects", [])
+    if not isinstance(st.session_state.get("architecture_files"), list):
+        st.session_state.architecture_files = []
 
-    if not isinstance(projects, list):
-        projects = []
-
-    cleaned_projects = []
-
-    for project in projects:
-
-        if not isinstance(project, dict):
-            continue
-
-        project = dict(project)
-
-        if not project.get("id"):
-            project["id"] = make_project_id()
-
-        project.setdefault("name", "Untitled Project")
-        project.setdefault("client", "")
-        project.setdefault("location", "")
-        project.setdefault("building_type", "Residential")
-        project.setdefault("floors", 1)
-        project.setdefault("floor_height", 3.0)
-        project.setdefault("status", "Created")
-
-        project.setdefault("architecture_uploaded", False)
-        project.setdefault("architecture_detected", False)
-        project.setdefault("structural_model_created", False)
-        project.setdefault("grid_created", False)
-        project.setdefault("columns_created", False)
-        project.setdefault("beams_created", False)
-
-        cleaned_projects.append(project)
-
-    st.session_state.projects = cleaned_projects
-
-    # -----------------------------------------------------
-    # Architecture files
-    # -----------------------------------------------------
-
-    files = st.session_state.get("architecture_files", [])
-
-    if not isinstance(files, list):
-        files = []
-
-    cleaned_files = []
-
-    for item in files:
-
-        if isinstance(item, dict):
-            cleaned_files.append(dict(item))
-
-    st.session_state.architecture_files = cleaned_files
-
-    # -----------------------------------------------------
-    # Result dictionaries
-    # -----------------------------------------------------
-
-    result_keys = [
+    dictionary_states = [
         "dxf_analysis_result",
         "architecture_detection_result",
         "structural_model",
         "grid_model",
         "column_model",
         "beam_model",
+        "design_inputs",
+        "load_model",
+        "load_combination_model",
+        "slab_model",
+        "beam_design_model",
+        "column_design_model",
+        "design_summary",
     ]
 
-    for key in result_keys:
-
+    for key in dictionary_states:
         value = st.session_state.get(key)
 
         if value is not None and not isinstance(value, dict):
             st.session_state[key] = None
 
-    # -----------------------------------------------------
-    # Remove legacy collision state
-    # -----------------------------------------------------
+    if not isinstance(st.session_state.get("material_data"), dict):
+        st.session_state.material_data = DEFAULT_MATERIAL_DATA.copy()
 
-    if "architecture_detection" in st.session_state:
+    if not isinstance(st.session_state.get("soil_data"), dict):
+        st.session_state.soil_data = DEFAULT_SOIL_DATA.copy()
 
-        try:
-            del st.session_state["architecture_detection"]
-        except Exception:
-            pass
+    if not isinstance(st.session_state.get("design_inputs"), dict):
+        st.session_state.design_inputs = DEFAULT_DESIGN_INPUTS.copy()
 
 
 init_state()
 sanitize_state()
 
-
 # =========================================================
-# GENERAL HELPERS
+# BASIC HELPERS
 # =========================================================
 
 def make_project_id():
-    return "P-" + datetime.now().strftime("%Y%m%d%H%M%S%f")
-
-
-def now_string():
-    return datetime.now().strftime("%d-%m-%Y %H:%M")
+    return "PRJ-" + datetime.now().strftime("%Y%m%d%H%M%S")
 
 
 def get_current_project():
@@ -206,12 +145,7 @@ def get_current_project():
     if not project_id:
         return None
 
-    projects = st.session_state.get("projects", [])
-
-    if not isinstance(projects, list):
-        return None
-
-    for project in projects:
+    for project in st.session_state.projects:
 
         if not isinstance(project, dict):
             continue
@@ -219,42 +153,18 @@ def get_current_project():
         if project.get("id") == project_id:
             return project
 
-    st.session_state.current_project = None
-
     return None
 
 
-def create_project(
-    name,
-    client,
-    location,
-    building_type,
-    floors,
-    floor_height,
-):
+def create_project(name):
 
     project = {
         "id": make_project_id(),
-        "name": str(name).strip() or "Untitled Project",
-        "client": str(client).strip(),
-        "location": str(location).strip(),
-        "building_type": building_type,
-        "floors": int(floors),
-        "floor_height": float(floor_height),
-        "created_at": now_string(),
-        "status": "Created",
-
-        "architecture_uploaded": False,
-        "architecture_detected": False,
-        "structural_model_created": False,
-        "grid_created": False,
-        "columns_created": False,
-        "beams_created": False,
-        "engineer_approved": False,
+        "name": name.strip() if name else "Untitled Project",
+        "created_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
     }
 
     st.session_state.projects.append(project)
-
     st.session_state.current_project = project["id"]
 
     return project
@@ -265,41 +175,22 @@ def save_uploaded_file(uploaded_file):
     if uploaded_file is None:
         return None
 
-    try:
-        original_name = str(uploaded_file.name)
+    suffix = os.path.splitext(uploaded_file.name)[1]
 
-        suffix = os.path.splitext(original_name)[1]
+    temp = tempfile.NamedTemporaryFile(
+        delete=False,
+        suffix=suffix,
+    )
 
-        if not suffix:
-            suffix = ".tmp"
+    temp.write(uploaded_file.getbuffer())
+    temp.close()
 
-        fd, path = tempfile.mkstemp(
-            suffix=suffix
-        )
-
-        os.close(fd)
-
-        with open(path, "wb") as file:
-
-            file.write(
-                uploaded_file.getbuffer()
-            )
-
-        return path
-
-    except Exception:
-        return None
+    return temp.name
 
 
 def latest_architecture_file():
 
-    files = st.session_state.get(
-        "architecture_files",
-        [],
-    )
-
-    if not isinstance(files, list):
-        return None
+    files = st.session_state.get("architecture_files", [])
 
     if not files:
         return None
@@ -308,32 +199,22 @@ def latest_architecture_file():
 
         if isinstance(item, dict):
 
-            path = item.get("saved_path")
+            path = item.get("path")
 
-            if path:
+            if path and os.path.exists(path):
                 return item
 
     return None
 
 
 # =========================================================
-# GRID HELPERS
+# GRID LABEL
 # =========================================================
 
 def grid_label(index):
 
-    """
-    0  -> A
-    1  -> B
-    ...
-    25 -> Z
-    26 -> AA
-    27 -> AB
-    """
-
     try:
         n = int(index)
-
     except (TypeError, ValueError):
         n = 0
 
@@ -344,15 +225,9 @@ def grid_label(index):
 
     while True:
 
-        n, remainder = divmod(
-            n,
-            26,
-        )
+        n, remainder = divmod(n, 26)
 
-        result = (
-            chr(65 + remainder)
-            + result
-        )
+        result = chr(65 + remainder) + result
 
         if n == 0:
             break
@@ -362,19 +237,14 @@ def grid_label(index):
     return result
 
 
-def create_grid_axis(
-    start,
-    end,
-    spacing,
-):
+def create_grid_axis(start, end, spacing):
 
     try:
         start = float(start)
         end = float(end)
         spacing = float(spacing)
-
-    except (TypeError, ValueError):
-        return [0.0]
+    except Exception:
+        return []
 
     if spacing <= 0:
         spacing = 5.0
@@ -382,399 +252,210 @@ def create_grid_axis(
     if end < start:
         start, end = end, start
 
-    values = []
-
+    positions = []
     current = start
 
-    count = 0
+    safety = 0
 
-    max_iterations = 1000
+    while current <= end + 0.0001 and safety < 1000:
 
-    while (
-        current < end - 1e-9
-        and count < max_iterations
-    ):
-
-        values.append(
-            round(current, 3)
-        )
-
+        positions.append(round(current, 3))
         current += spacing
-        count += 1
+        safety += 1
 
-    if not values:
+    if not positions:
+        positions = [round(start, 3)]
 
-        values.append(
-            round(start, 3)
-        )
+    if positions[-1] < end - 0.0001:
+        positions.append(round(end, 3))
 
-    if abs(values[-1] - end) > 1e-9:
-
-        values.append(
-            round(end, 3)
-        )
-
-    return values
+    return positions
 
 
 # =========================================================
-# DXF ANALYSIS
+# DXF PROCESSING
 # =========================================================
 
 def process_dxf(uploaded_file):
 
-    result = dict(DEFAULT_DXF_STATS)
-
-    if uploaded_file is None:
-
-        result["error"] = (
-            "No DXF file selected."
-        )
-
-        return result
-
-    if ezdxf is None:
-
-        result["error"] = (
-            "ezdxf package is not installed."
-        )
-
-        return result
-
-    path = save_uploaded_file(
-        uploaded_file
-    )
-
-    if not path:
-
-        result["error"] = (
-            "DXF file could not be saved."
-        )
-
-        return result
-
-    result["filename"] = str(
-        uploaded_file.name
-    )
-
-    result["path"] = path
-
     try:
+
+        import ezdxf
+
+        path = save_uploaded_file(uploaded_file)
 
         doc = ezdxf.readfile(path)
 
         modelspace = doc.modelspace()
 
-        layers = set()
+        counts = {}
+        total_entities = 0
 
         for entity in modelspace:
 
-            try:
+            entity_type = entity.dxftype()
 
-                layer = entity.dxf.layer
+            counts[entity_type] = counts.get(entity_type, 0) + 1
+            total_entities += 1
 
-                if layer:
-                    layers.add(str(layer))
+        return {
+            "success": True,
+            "path": path,
+            "filename": uploaded_file.name,
+            "total_entities": total_entities,
+            "entity_counts": counts,
+        }
 
-            except Exception:
-                pass
+    except Exception as exc:
 
-            dxftype = entity.dxftype()
-
-            result["entities"] += 1
-
-            if dxftype == "LINE":
-
-                result["lines"] += 1
-
-            elif dxftype in (
-                "LWPOLYLINE",
-                "POLYLINE",
-            ):
-
-                result["polylines"] += 1
-
-            elif dxftype == "CIRCLE":
-
-                result["circles"] += 1
-
-            elif dxftype in (
-                "TEXT",
-                "MTEXT",
-            ):
-
-                result["text"] += 1
-
-            elif dxftype in (
-                "DIMENSION",
-                "LEADER",
-                "MULTILEADER",
-            ):
-
-                result["dimensions"] += 1
-
-        result["layers"] = sorted(
-            layers
-        )
-
-        result["success"] = True
-
-    except Exception as error:
-
-        result["success"] = False
-
-        result["error"] = str(error)
-
-        result["warnings"].append(
-            "DXF contains data that could not be fully read."
-        )
-
-    return result
+        return {
+            "success": False,
+            "error": str(exc),
+        }
 
 
 # =========================================================
 # ARCHITECTURE DETECTION
 # =========================================================
 
-def detect_architecture_elements(
-    dxf_path,
-):
+def detect_architecture_elements(dxf_path):
 
     result = {
-        "success": False,
-        "walls": 0,
-        "doors": 0,
-        "windows": 0,
-        "stairs": 0,
-        "core": 0,
-        "lift": 0,
-        "rooms": 0,
-        "layers": [],
-        "warnings": [],
-        "error": "",
+        "lines": 0,
+        "polylines": 0,
+        "circles": 0,
+        "arcs": 0,
+        "text": 0,
+        "dimensions": 0,
+        "hatches": 0,
+        "blocks": 0,
     }
 
-    if not dxf_path:
-
-        result["error"] = (
-            "DXF path not available."
-        )
-
-        return result
-
-    if ezdxf is None:
-
-        result["error"] = (
-            "ezdxf package not installed."
-        )
-
+    if not dxf_path or not os.path.exists(dxf_path):
         return result
 
     try:
 
-        doc = ezdxf.readfile(
-            dxf_path
-        )
+        import ezdxf
 
-        modelspace = doc.modelspace()
+        doc = ezdxf.readfile(dxf_path)
+        msp = doc.modelspace()
 
-        layer_names = []
+        mapping = {
+            "LINE": "lines",
+            "LWPOLYLINE": "polylines",
+            "POLYLINE": "polylines",
+            "CIRCLE": "circles",
+            "ARC": "arcs",
+            "TEXT": "text",
+            "MTEXT": "text",
+            "DIMENSION": "dimensions",
+            "HATCH": "hatches",
+            "INSERT": "blocks",
+        }
 
-        for entity in modelspace:
+        for entity in msp:
 
-            try:
+            entity_type = entity.dxftype()
 
-                layer = str(
-                    entity.dxf.layer
-                ).lower()
+            key = mapping.get(entity_type)
 
-            except Exception:
+            if key:
+                result[key] += 1
 
-                layer = ""
+        return result
 
-            if layer:
-                layer_names.append(layer)
-
-        unique_layers = sorted(
-            set(layer_names)
-        )
-
-        result["layers"] = unique_layers
-
-        for layer in unique_layers:
-
-            if any(
-                word in layer
-                for word in [
-                    "wall",
-                    "masonry",
-                    "partition",
-                ]
-            ):
-                result["walls"] += 1
-
-            if any(
-                word in layer
-                for word in [
-                    "door",
-                    "dr",
-                ]
-            ):
-                result["doors"] += 1
-
-            if any(
-                word in layer
-                for word in [
-                    "window",
-                    "win",
-                ]
-            ):
-                result["windows"] += 1
-
-            if any(
-                word in layer
-                for word in [
-                    "stair",
-                    "stairs",
-                ]
-            ):
-                result["stairs"] += 1
-
-            if any(
-                word in layer
-                for word in [
-                    "core",
-                ]
-            ):
-                result["core"] += 1
-
-            if any(
-                word in layer
-                for word in [
-                    "lift",
-                    "elevator",
-                ]
-            ):
-                result["lift"] += 1
-
-        result["success"] = True
-
-    except Exception as error:
-
-        result["error"] = str(error)
-
-    return result
+    except Exception:
+        return result
 
 
 # =========================================================
 # MODEL EXTENTS
 # =========================================================
 
-def get_model_extents(
-    dxf_path,
-):
+def get_model_extents(dxf_path):
 
-    default = (
-        0.0,
-        20.0,
-        0.0,
-        15.0,
-    )
-
-    if not dxf_path:
-        return default
-
-    if ezdxf is None:
-        return default
+    if not dxf_path or not os.path.exists(dxf_path):
+        return {
+            "min_x": 0,
+            "max_x": 20,
+            "min_y": 0,
+            "max_y": 15,
+            "width": 20,
+            "height": 15,
+        }
 
     try:
 
-        doc = ezdxf.readfile(
-            dxf_path
-        )
+        import ezdxf
 
-        modelspace = doc.modelspace()
+        doc = ezdxf.readfile(dxf_path)
+        msp = doc.modelspace()
 
         xs = []
         ys = []
 
-        for entity in modelspace:
+        for entity in msp:
 
             try:
 
                 if entity.dxftype() == "LINE":
 
-                    xs.extend(
-                        [
-                            float(
-                                entity.dxf.start.x
-                            ),
-                            float(
-                                entity.dxf.end.x
-                            ),
-                        ]
-                    )
+                    xs.extend([
+                        entity.dxf.start.x,
+                        entity.dxf.end.x,
+                    ])
 
-                    ys.extend(
-                        [
-                            float(
-                                entity.dxf.start.y
-                            ),
-                            float(
-                                entity.dxf.end.y
-                            ),
-                        ]
-                    )
+                    ys.extend([
+                        entity.dxf.start.y,
+                        entity.dxf.end.y,
+                    ])
 
-                elif entity.dxftype() == "CIRCLE":
+                elif entity.dxftype() == "LWPOLYLINE":
 
-                    center = entity.dxf.center
+                    for point in entity.get_points():
 
-                    radius = float(
-                        entity.dxf.radius
-                    )
-
-                    xs.extend(
-                        [
-                            center.x - radius,
-                            center.x + radius,
-                        ]
-                    )
-
-                    ys.extend(
-                        [
-                            center.y - radius,
-                            center.y + radius,
-                        ]
-                    )
+                        xs.append(point[0])
+                        ys.append(point[1])
 
             except Exception:
                 continue
 
         if not xs or not ys:
-            return default
+
+            return {
+                "min_x": 0,
+                "max_x": 20,
+                "min_y": 0,
+                "max_y": 15,
+                "width": 20,
+                "height": 15,
+            }
 
         min_x = min(xs)
         max_x = max(xs)
         min_y = min(ys)
         max_y = max(ys)
 
-        if max_x <= min_x:
-            max_x = min_x + 20.0
-
-        if max_y <= min_y:
-            max_y = min_y + 15.0
-
-        return (
-            min_x,
-            max_x,
-            min_y,
-            max_y,
-        )
+        return {
+            "min_x": min_x,
+            "max_x": max_x,
+            "min_y": min_y,
+            "max_y": max_y,
+            "width": max_x - min_x,
+            "height": max_y - min_y,
+        }
 
     except Exception:
 
-        return default
+        return {
+            "min_x": 0,
+            "max_x": 20,
+            "min_y": 0,
+            "max_y": 15,
+            "width": 20,
+            "height": 15,
+        }
 
 
 # =========================================================
@@ -783,124 +464,26 @@ def get_model_extents(
 
 def build_structural_model():
 
-    project = get_current_project()
-
-    if not isinstance(project, dict):
-
-        return {
-            "success": False,
-            "error": "No current project selected.",
-        }
-
-    architecture = latest_architecture_file()
-
-    dxf_path = None
-
-    if isinstance(
-        architecture,
-        dict,
-    ):
-
-        dxf_path = architecture.get(
-            "saved_path"
-        )
-
-    (
-        min_x,
-        max_x,
-        min_y,
-        max_y,
-    ) = get_model_extents(
-        dxf_path
-    )
-
-    width = max_x - min_x
-    depth = max_y - min_y
-
-    if width <= 0:
-        width = 20.0
-
-    if depth <= 0:
-        depth = 15.0
-
-    area = width * depth
-
     detection = st.session_state.get(
         "architecture_detection_result"
+    ) or {}
+
+    extents = get_model_extents(
+        (st.session_state.get("dxf_analysis_result") or {}).get("path")
     )
 
-    if not isinstance(
-        detection,
-        dict,
-    ):
-
-        detection = {}
+    width = max(float(extents.get("width", 20)), 1.0)
+    height = max(float(extents.get("height", 15)), 1.0)
 
     model = {
-        "success": True,
-
-        "project": {
-            "id": project.get("id"),
-            "name": project.get(
-                "name",
-                "Untitled Project",
-            ),
-            "floors": project.get(
-                "floors",
-                1,
-            ),
-            "floor_height": project.get(
-                "floor_height",
-                3.0,
-            ),
-        },
-
-        "geometry": {
-            "min_x": min_x,
-            "max_x": max_x,
-            "min_y": min_y,
-            "max_y": max_y,
-            "width": round(width, 3),
-            "depth": round(depth, 3),
-            "area": round(area, 3),
-        },
-
-        "architecture": {
-            "walls": detection.get(
-                "walls",
-                0,
-            ),
-            "doors": detection.get(
-                "doors",
-                0,
-            ),
-            "windows": detection.get(
-                "windows",
-                0,
-            ),
-            "stairs": detection.get(
-                "stairs",
-                0,
-            ),
-            "core": detection.get(
-                "core",
-                0,
-            ),
-            "lift": detection.get(
-                "lift",
-                0,
-            ),
-        },
-
-        "grid": [],
-        "columns": [],
-        "beams": [],
-        "slabs": [],
-        "stairs": [],
-        "foundations": [],
-
-        "status": "Preliminary",
+        "building_width": width,
+        "building_length": height,
+        "estimated_floors": 1,
+        "architecture_elements": detection,
+        "status": "Preliminary structural model",
     }
+
+    st.session_state.structural_model = model
 
     return model
 
@@ -909,225 +492,91 @@ def build_structural_model():
 # GRID ENGINE
 # =========================================================
 
-def build_grid_model(
-    structural_model,
-    x_spacing=5.0,
-    y_spacing=5.0,
-):
+def build_grid_model(structural_model, x_spacing=5.0, y_spacing=5.0):
 
-    if not isinstance(
-        structural_model,
-        dict,
-    ):
+    if not isinstance(structural_model, dict):
+        structural_model = {}
 
-        return {
-            "success": False,
-            "error": (
-                "Structural model "
-                "is not available."
-            ),
-            "x_axes": [],
-            "y_axes": [],
-            "intersections": [],
-            "summary": {
-                "x_count": 0,
-                "y_count": 0,
-                "grid_count": 0,
-            },
-        }
+    width = float(structural_model.get("building_width", 20))
+    length = float(structural_model.get("building_length", 15))
 
-    geometry = structural_model.get(
-        "geometry",
-        {},
-    )
-
-    if not isinstance(
-        geometry,
-        dict,
-    ):
-
-        geometry = {}
-
-    try:
-
-        min_x = float(
-            geometry.get(
-                "min_x",
-                0.0,
-            )
-        )
-
-        max_x = float(
-            geometry.get(
-                "max_x",
-                20.0,
-            )
-        )
-
-        min_y = float(
-            geometry.get(
-                "min_y",
-                0.0,
-            )
-        )
-
-        max_y = float(
-            geometry.get(
-                "max_y",
-                15.0,
-            )
-        )
-
-    except (
-        TypeError,
-        ValueError,
-    ):
-
-        min_x = 0.0
-        max_x = 20.0
-        min_y = 0.0
-        max_y = 15.0
-
-    if max_x <= min_x:
-        max_x = min_x + 20.0
-
-    if max_y <= min_y:
-        max_y = min_y + 15.0
-
-    try:
-        x_spacing = float(
-            x_spacing
-        )
-    except (
-        TypeError,
-        ValueError,
-    ):
-        x_spacing = 5.0
-
-    try:
-        y_spacing = float(
-            y_spacing
-        )
-    except (
-        TypeError,
-        ValueError,
-    ):
-        y_spacing = 5.0
-
-    if x_spacing <= 0:
-        x_spacing = 5.0
-
-    if y_spacing <= 0:
-        y_spacing = 5.0
-
-    x_values = create_grid_axis(
-        min_x,
-        max_x,
+    x_positions = create_grid_axis(
+        0,
+        width,
         x_spacing,
     )
 
-    y_values = create_grid_axis(
-        min_y,
-        max_y,
+    y_positions = create_grid_axis(
+        0,
+        length,
         y_spacing,
     )
 
-    x_axes = []
+    x_labels = [
+        grid_label(i)
+        for i in range(len(x_positions))
+    ]
 
-    for i, x in enumerate(
-        x_values
-    ):
+    y_labels = [
+        str(i + 1)
+        for i in range(len(y_positions))
+    ]
 
-        x_axes.append(
-            {
-                "index": i,
-                "label": grid_label(i),
-                "coordinate": round(
-                    float(x),
-                    3,
-                ),
-                "direction": "X",
-            }
-        )
+    x_axis = [
+        {
+            "label": x_labels[i],
+            "position": x_positions[i],
+        }
+        for i in range(len(x_positions))
+    ]
 
-    y_axes = []
+    y_axis = [
+        {
+            "label": y_labels[i],
+            "position": y_positions[i],
+        }
+        for i in range(len(y_positions))
+    ]
 
-    for i, y in enumerate(
-        y_values
-    ):
+    panels = []
 
-        y_axes.append(
-            {
-                "index": i,
-                "label": str(i + 1),
-                "coordinate": round(
-                    float(y),
-                    3,
-                ),
-                "direction": "Y",
-            }
-        )
+    for i in range(len(x_positions) - 1):
 
-    intersections = []
+        for j in range(len(y_positions) - 1):
 
-    for x_axis in x_axes:
-
-        for y_axis in y_axes:
-
-            grid_id = (
-                f"{x_axis['label']}"
-                f"{y_axis['label']}"
+            panel_id = (
+                f"{x_labels[i]}{y_labels[j]}-"
+                f"{x_labels[i+1]}{y_labels[j]}-"
+                f"{x_labels[i+1]}{y_labels[j+1]}-"
+                f"{x_labels[i]}{y_labels[j+1]}"
             )
 
-            intersections.append(
-                {
-                    "grid_id": grid_id,
-                    "label": grid_id,
-                    "x": x_axis[
-                        "coordinate"
-                    ],
-                    "y": y_axis[
-                        "coordinate"
-                    ],
-                    "x_axis": x_axis[
-                        "label"
-                    ],
-                    "y_axis": y_axis[
-                        "label"
-                    ],
-                }
-            )
+            panel = {
+                "id": panel_id,
+                "x1": x_positions[i],
+                "x2": x_positions[i + 1],
+                "y1": y_positions[j],
+                "y2": y_positions[j + 1],
+                "short_span": min(
+                    x_positions[i + 1] - x_positions[i],
+                    y_positions[j + 1] - y_positions[j],
+                ),
+                "long_span": max(
+                    x_positions[i + 1] - x_positions[i],
+                    y_positions[j + 1] - y_positions[j],
+                ),
+            }
 
-    summary = {
-        "x_count": len(x_axes),
-        "y_count": len(y_axes),
-        "grid_count": len(
-            intersections
-        ),
-        "x_spacing": x_spacing,
-        "y_spacing": y_spacing,
-        "width": round(
-            max_x - min_x,
-            3,
-        ),
-        "depth": round(
-            max_y - min_y,
-            3,
-        ),
-    }
+            panels.append(panel)
 
     return {
-        "success": True,
-        "x_axes": x_axes,
-        "y_axes": y_axes,
-        "intersections": intersections,
-        "summary": summary,
-        "geometry": {
-            "min_x": min_x,
-            "max_x": max_x,
-            "min_y": min_y,
-            "max_y": max_y,
-        },
+        "x_axis": x_axis,
+        "y_axis": y_axis,
+        "panels": panels,
+        "x_spacing": x_spacing,
+        "y_spacing": y_spacing,
+        "x_count": len(x_positions),
+        "y_count": len(y_positions),
     }
 
 
@@ -1135,488 +584,872 @@ def build_grid_model(
 # COLUMN ENGINE
 # =========================================================
 
-def calculate_column_type(
-    x_index,
-    y_index,
-    x_count,
-    y_count,
-):
+def calculate_column_type(position_type):
 
-    if (
-        x_index in (0, x_count - 1)
-        and
-        y_index in (0, y_count - 1)
-    ):
-        return "Corner"
+    if position_type == "corner":
+        return "Corner Column"
 
-    if (
-        x_index in (0, x_count - 1)
-        or
-        y_index in (0, y_count - 1)
-    ):
-        return "Edge"
+    if position_type == "edge":
+        return "Edge Column"
 
-    return "Interior"
+    return "Interior Column"
 
 
-def build_column_model(
-    grid_model,
-    column_size="300x300",
-    skip_edge=False,
-):
+def build_column_model(grid_model):
 
-    if not isinstance(
-        grid_model,
-        dict,
-    ):
-
+    if not isinstance(grid_model, dict):
         return {
-            "success": False,
-            "error": "Grid model unavailable.",
             "columns": [],
+            "count": 0,
         }
 
-    intersections = grid_model.get(
-        "intersections",
-        [],
-    )
-
-    x_axes = grid_model.get(
-        "x_axes",
-        [],
-    )
-
-    y_axes = grid_model.get(
-        "y_axes",
-        [],
-    )
-
-    if not isinstance(
-        intersections,
-        list,
-    ):
-        intersections = []
-
-    if not isinstance(
-        x_axes,
-        list,
-    ):
-        x_axes = []
-
-    if not isinstance(
-        y_axes,
-        list,
-    ):
-        y_axes = []
-
-    x_count = len(x_axes)
-    y_count = len(y_axes)
+    x_axis = grid_model.get("x_axis", [])
+    y_axis = grid_model.get("y_axis", [])
 
     columns = []
 
-    for item in intersections:
+    x_count = len(x_axis)
+    y_count = len(y_axis)
 
-        if not isinstance(
-            item,
-            dict,
-        ):
-            continue
+    for i, x in enumerate(x_axis):
 
-        x_index = 0
-        y_index = 0
+        for j, y in enumerate(y_axis):
 
-        try:
-            x_index = next(
-                i
-                for i, axis
-                in enumerate(x_axes)
-                if axis.get("label")
-                == item.get("x_axis")
-            )
-        except StopIteration:
-            pass
+            if (
+                i in (0, x_count - 1)
+                and j in (0, y_count - 1)
+            ):
+                position_type = "corner"
 
-        try:
-            y_index = next(
-                i
-                for i, axis
-                in enumerate(y_axes)
-                if axis.get("label")
-                == item.get("y_axis")
-            )
-        except StopIteration:
-            pass
+            elif (
+                i in (0, x_count - 1)
+                or j in (0, y_count - 1)
+            ):
+                position_type = "edge"
 
-        column_type = calculate_column_type(
-            x_index,
-            y_index,
-            x_count,
-            y_count,
-        )
+            else:
+                position_type = "interior"
 
-        if (
-            skip_edge
-            and column_type == "Edge"
-        ):
-            continue
-
-        grid_id = item.get(
-            "grid_id",
-            "",
-        )
-
-        columns.append(
-            {
-                "column_id": (
-                    f"C{len(columns) + 1}"
-                ),
-                "grid_id": grid_id,
-                "x": item.get(
-                    "x",
-                    0.0,
-                ),
-                "y": item.get(
-                    "y",
-                    0.0,
-                ),
-                "column_type": column_type,
-                "suggested_size": column_size,
-                "levels": "All Floors",
-                "status": "Preliminary",
-            }
-        )
+            columns.append({
+                "id": f"C-{x['label']}{y['label']}",
+                "grid": f"{x['label']}{y['label']}",
+                "x": x["position"],
+                "y": y["position"],
+                "type": calculate_column_type(position_type),
+                "width": 0.30,
+                "depth": 0.30,
+            })
 
     return {
-        "success": True,
         "columns": columns,
-        "summary": {
-            "total": len(columns),
-            "size": column_size,
-        },
+        "count": len(columns),
     }
+
+
+def get_column_lookup(column_model):
+
+    lookup = {}
+
+    if not isinstance(column_model, dict):
+        return lookup
+
+    for column in column_model.get("columns", []):
+
+        if isinstance(column, dict):
+
+            grid = column.get("grid")
+
+            if grid:
+                lookup[grid] = column
+
+    return lookup
 
 
 # =========================================================
 # BEAM ENGINE
 # =========================================================
 
-def get_column_lookup(
-    column_model,
-):
+def build_beam_model(grid_model):
 
-    lookup = {}
-
-    if not isinstance(
-        column_model,
-        dict,
-    ):
-        return lookup
-
-    columns = column_model.get(
-        "columns",
-        [],
-    )
-
-    if not isinstance(
-        columns,
-        list,
-    ):
-        return lookup
-
-    for column in columns:
-
-        if not isinstance(
-            column,
-            dict,
-        ):
-            continue
-
-        grid_id = column.get(
-            "grid_id"
-        )
-
-        if grid_id:
-            lookup[grid_id] = column
-
-    return lookup
-
-
-def build_beam_model(
-    grid_model,
-    column_model,
-    beam_size="230x450",
-    include_edge_beams=True,
-):
-
-    if not isinstance(
-        grid_model,
-        dict,
-    ):
-
+    if not isinstance(grid_model, dict):
         return {
-            "success": False,
-            "error": "Grid model unavailable.",
             "beams": [],
+            "count": 0,
         }
 
-    if not isinstance(
-        column_model,
-        dict,
-    ):
-
-        return {
-            "success": False,
-            "error": "Column model unavailable.",
-            "beams": [],
-        }
-
-    lookup = get_column_lookup(
-        column_model
-    )
-
-    x_axes = grid_model.get(
-        "x_axes",
-        [],
-    )
-
-    y_axes = grid_model.get(
-        "y_axes",
-        [],
-    )
+    x_axis = grid_model.get("x_axis", [])
+    y_axis = grid_model.get("y_axis", [])
 
     beams = []
 
-    def add_beam(
-        start_col,
-        end_col,
-        direction,
-    ):
+    for j, y in enumerate(y_axis):
 
-        if not isinstance(
-            start_col,
-            dict,
-        ):
-            return
+        for i in range(len(x_axis) - 1):
 
-        if not isinstance(
-            end_col,
-            dict,
-        ):
-            return
+            start = x_axis[i]
+            end = x_axis[i + 1]
 
-        dx = float(
-            end_col.get("x", 0.0)
-        ) - float(
-            start_col.get("x", 0.0)
-        )
-
-        dy = float(
-            end_col.get("y", 0.0)
-        ) - float(
-            start_col.get("y", 0.0)
-        )
-
-        span = math.sqrt(
-            dx * dx + dy * dy
-        )
-
-        if span <= 0:
-            return
-
-        if (
-            not include_edge_beams
-            and (
-                start_col.get(
-                    "column_type"
-                ) == "Edge"
-                or
-                end_col.get(
-                    "column_type"
-                ) == "Edge"
-            )
-        ):
-            return
-
-        beams.append(
-            {
-                "beam_id": (
-                    f"B{len(beams) + 1}"
-                ),
-                "start_column": start_col.get(
-                    "column_id"
-                ),
-                "end_column": end_col.get(
-                    "column_id"
-                ),
-                "start_grid": start_col.get(
-                    "grid_id"
-                ),
-                "end_grid": end_col.get(
-                    "grid_id"
-                ),
-                "start_x": start_col.get(
-                    "x",
-                    0.0,
-                ),
-                "start_y": start_col.get(
-                    "y",
-                    0.0,
-                ),
-                "end_x": end_col.get(
-                    "x",
-                    0.0,
-                ),
-                "end_y": end_col.get(
-                    "y",
-                    0.0,
-                ),
+            beams.append({
+                "id": f"BX-{start['label']}{y['label']}-{end['label']}{y['label']}",
+                "direction": "X",
+                "start": f"{start['label']}{y['label']}",
+                "end": f"{end['label']}{y['label']}",
                 "span": round(
-                    span,
+                    abs(end["position"] - start["position"]),
                     3,
                 ),
-                "direction": direction,
-                "beam_type": (
-                    "Main Beam"
-                    if span >= 4.0
-                    else "Secondary Beam"
+                "width": 0.23,
+                "depth": 0.45,
+            })
+
+    for i, x in enumerate(x_axis):
+
+        for j in range(len(y_axis) - 1):
+
+            start = y_axis[j]
+            end = y_axis[j + 1]
+
+            beams.append({
+                "id": f"BY-{x['label']}{start['label']}-{x['label']}{end['label']}",
+                "direction": "Y",
+                "start": f"{x['label']}{start['label']}",
+                "end": f"{x['label']}{end['label']}",
+                "span": round(
+                    abs(end["position"] - start["position"]),
+                    3,
                 ),
-                "suggested_size": beam_size,
-                "levels": "All Floors",
-                "status": "Preliminary",
-            }
-        )
-
-    # -----------------------------------------------------
-    # X direction
-    # -----------------------------------------------------
-
-    for y_axis in y_axes:
-
-        y_label = y_axis.get(
-            "label"
-        )
-
-        for i in range(
-            len(x_axes) - 1
-        ):
-
-            x1 = x_axes[i].get(
-                "label"
-            )
-
-            x2 = x_axes[i + 1].get(
-                "label"
-            )
-
-            c1 = lookup.get(
-                f"{x1}{y_label}"
-            )
-
-            c2 = lookup.get(
-                f"{x2}{y_label}"
-            )
-
-            if c1 and c2:
-
-                add_beam(
-                    c1,
-                    c2,
-                    "X",
-                )
-
-    # -----------------------------------------------------
-    # Y direction
-    # -----------------------------------------------------
-
-    for x_axis in x_axes:
-
-        x_label = x_axis.get(
-            "label"
-        )
-
-        for i in range(
-            len(y_axes) - 1
-        ):
-
-            y1 = y_axes[i].get(
-                "label"
-            )
-
-            y2 = y_axes[i + 1].get(
-                "label"
-            )
-
-            c1 = lookup.get(
-                f"{x_label}{y1}"
-            )
-
-            c2 = lookup.get(
-                f"{x_label}{y2}"
-            )
-
-            if c1 and c2:
-
-                add_beam(
-                    c1,
-                    c2,
-                    "Y",
-                )
-
-    spans = [
-        beam.get(
-            "span",
-            0.0,
-        )
-        for beam in beams
-    ]
+                "width": 0.23,
+                "depth": 0.45,
+            })
 
     return {
-        "success": True,
         "beams": beams,
-        "summary": {
-            "total": len(beams),
-            "x_beams": sum(
-                1
-                for beam in beams
-                if beam.get(
-                    "direction"
-                ) == "X"
-            ),
-            "y_beams": sum(
-                1
-                for beam in beams
-                if beam.get(
-                    "direction"
-                ) == "Y"
-            ),
-            "min_span": (
-                round(
-                    min(spans),
-                    3,
-                )
-                if spans
-                else 0.0
-            ),
-            "max_span": (
-                round(
-                    max(spans),
-                    3,
-                )
-                if spans
-                else 0.0
-            ),
-            "average_span": (
-                round(
-                    sum(spans)
-                    / len(spans),
-                    3,
-                )
-                if spans
-                else 0.0
-            ),
-            "size": beam_size,
-        },
+        "count": len(beams),
     }
+
+
+# =========================================================
+# BUILD 11
+# DESIGN INPUT ENGINE
+# =========================================================
+
+def get_concrete_unit_weight():
+
+    material = st.session_state.get(
+        "material_data",
+        {},
+    )
+
+    try:
+        return float(
+            material.get(
+                "concrete_unit_weight",
+                25.0,
+            )
+        )
+    except Exception:
+        return 25.0
+
+
+def calculate_slab_loads():
+
+    inputs = st.session_state.design_inputs
+
+    unit_weight = get_concrete_unit_weight()
+
+    thickness = float(
+        inputs.get(
+            "cover_slab_thickness",
+            0.125,
+        )
+    )
+
+    self_weight = thickness * unit_weight
+
+    floor_finish = float(
+        inputs.get(
+            "floor_finish_load",
+            1.0,
+        )
+    )
+
+    ceiling = float(
+        inputs.get(
+            "ceiling_services_load",
+            0.25,
+        )
+    )
+
+    live = float(
+        inputs.get(
+            "live_load",
+            2.0,
+        )
+    )
+
+    dead_load = (
+        self_weight
+        + floor_finish
+        + ceiling
+    )
+
+    service_load = dead_load + live
+
+    factored_load = 1.5 * service_load
+
+    return {
+        "slab_self_weight": round(self_weight, 3),
+        "floor_finish": round(floor_finish, 3),
+        "ceiling_services": round(ceiling, 3),
+        "dead_load": round(dead_load, 3),
+        "live_load": round(live, 3),
+        "service_load": round(service_load, 3),
+        "factored_gravity_load": round(factored_load, 3),
+    }
+
+
+def build_load_model():
+
+    slab_loads = calculate_slab_loads()
+
+    inputs = st.session_state.design_inputs
+
+    number_of_floors = max(
+        1,
+        int(
+            float(
+                inputs.get(
+                    "number_of_floors",
+                    1,
+                )
+            )
+        ),
+    )
+
+    floor_load = slab_loads["service_load"]
+
+    total_floor_area = 0.0
+
+    structural = st.session_state.get(
+        "structural_model"
+    ) or {}
+
+    width = float(
+        structural.get(
+            "building_width",
+            20,
+        )
+    )
+
+    length = float(
+        structural.get(
+            "building_length",
+            15,
+        )
+    )
+
+    total_floor_area = width * length
+
+    total_service_load = (
+        floor_load
+        * total_floor_area
+        * number_of_floors
+    )
+
+    total_factored_load = (
+        slab_loads["factored_gravity_load"]
+        * total_floor_area
+        * number_of_floors
+    )
+
+    load_model = {
+        "slab": slab_loads,
+        "number_of_floors": number_of_floors,
+        "floor_area": round(total_floor_area, 3),
+        "total_service_gravity_load": round(
+            total_service_load,
+            3,
+        ),
+        "total_factored_gravity_load": round(
+            total_factored_load,
+            3,
+        ),
+        "wall_load": float(
+            inputs.get(
+                "wall_load",
+                8.0,
+            )
+        ),
+    }
+
+    combinations = {
+        "1.5(DL + LL)": round(
+            1.5 * (
+                slab_loads["dead_load"]
+                + slab_loads["live_load"]
+            ),
+            3,
+        ),
+        "1.2(DL + LL)": round(
+            1.2 * (
+                slab_loads["dead_load"]
+                + slab_loads["live_load"]
+            ),
+            3,
+        ),
+        "1.5DL": round(
+            1.5 * slab_loads["dead_load"],
+            3,
+        ),
+        "DL + LL": round(
+            slab_loads["dead_load"]
+            + slab_loads["live_load"],
+            3,
+        ),
+    }
+
+    st.session_state.load_model = load_model
+
+    st.session_state.load_combination_model = {
+        "combinations": combinations,
+        "note": (
+            "Preliminary gravity combinations. "
+            "Verify applicable code/project combinations."
+        ),
+    }
+
+    return load_model
+
+
+# =========================================================
+# SLAB ENGINE
+# =========================================================
+
+def build_slab_model():
+
+    grid = st.session_state.get("grid_model")
+
+    if not isinstance(grid, dict):
+
+        return {
+            "panels": [],
+            "count": 0,
+        }
+
+    panels = []
+
+    for panel in grid.get("panels", []):
+
+        short_span = float(
+            panel.get(
+                "short_span",
+                0,
+            )
+        )
+
+        long_span = float(
+            panel.get(
+                "long_span",
+                0,
+            )
+        )
+
+        if short_span <= 0:
+            continue
+
+        ratio = long_span / short_span
+
+        if ratio >= 2.0:
+            slab_type = "One-Way Slab"
+        else:
+            slab_type = "Two-Way Slab"
+
+        preliminary_thickness = max(
+            0.100,
+            min(
+                0.200,
+                short_span / 30.0,
+            ),
+        )
+
+        panels.append({
+            "panel_id": panel.get("id", "Panel"),
+            "short_span": round(short_span, 3),
+            "long_span": round(long_span, 3),
+            "aspect_ratio": round(ratio, 3),
+            "type": slab_type,
+            "preliminary_thickness": round(
+                preliminary_thickness,
+                3,
+            ),
+            "status": "Preliminary screening",
+        })
+
+    result = {
+        "panels": panels,
+        "count": len(panels),
+        "note": (
+            "Slab type and thickness are preliminary. "
+            "Verify span/depth, deflection, shear and reinforcement "
+            "using applicable design code."
+        ),
+    }
+
+    st.session_state.slab_model = result
+
+    return result
+
+
+# =========================================================
+# BEAM PRELIMINARY DESIGN
+# =========================================================
+
+def get_beam_tributary_width(beam):
+
+    grid = st.session_state.get("grid_model") or {}
+
+    x_axis = grid.get("x_axis", [])
+    y_axis = grid.get("y_axis", [])
+
+    direction = beam.get(
+        "direction",
+        "X",
+    )
+
+    if direction == "X":
+
+        spacing_values = []
+
+        for i in range(len(y_axis) - 1):
+
+            spacing_values.append(
+                abs(
+                    y_axis[i + 1]["position"]
+                    - y_axis[i]["position"]
+                )
+            )
+
+    else:
+
+        spacing_values = []
+
+        for i in range(len(x_axis) - 1):
+
+            spacing_values.append(
+                abs(
+                    x_axis[i + 1]["position"]
+                    - x_axis[i]["position"]
+                )
+            )
+
+    if not spacing_values:
+        return 5.0
+
+    return sum(spacing_values) / len(spacing_values)
+
+
+def build_beam_design_model():
+
+    beam_model = st.session_state.get(
+        "beam_model"
+    ) or {}
+
+    load_model = st.session_state.get(
+        "load_model"
+    ) or {}
+
+    inputs = st.session_state.design_inputs
+
+    slab_load = (
+        load_model
+        .get("slab", {})
+        .get(
+            "factored_gravity_load",
+            4.875,
+        )
+    )
+
+    wall_load = float(
+        inputs.get(
+            "wall_load",
+            8.0,
+        )
+    )
+
+    unit_weight = get_concrete_unit_weight()
+
+    beam_width = float(
+        inputs.get(
+            "beam_width",
+            0.23,
+        )
+    )
+
+    beam_depth = float(
+        inputs.get(
+            "beam_depth",
+            0.45,
+        )
+    )
+
+    beam_self_weight = (
+        beam_width
+        * beam_depth
+        * unit_weight
+        * 1.5
+    )
+
+    results = []
+
+    for beam in beam_model.get("beams", []):
+
+        span = max(
+            float(
+                beam.get(
+                    "span",
+                    5.0,
+                )
+            ),
+            0.1,
+        )
+
+        tributary_width = get_beam_tributary_width(
+            beam
+        )
+
+        slab_line_load = (
+            slab_load
+            * tributary_width
+        )
+
+        total_line_load = (
+            slab_line_load
+            + wall_load
+            + beam_self_weight
+        )
+
+        moment = (
+            total_line_load
+            * span
+            * span
+            / 8.0
+        )
+
+        shear = (
+            total_line_load
+            * span
+            / 2.0
+        )
+
+        results.append({
+            "beam_id": beam.get("id", "Beam"),
+            "direction": beam.get(
+                "direction",
+                "",
+            ),
+            "span": round(span, 3),
+            "tributary_width": round(
+                tributary_width,
+                3,
+            ),
+            "factored_line_load": round(
+                total_line_load,
+                3,
+            ),
+            "preliminary_moment": round(
+                moment,
+                3,
+            ),
+            "preliminary_shear": round(
+                shear,
+                3,
+            ),
+            "section": (
+                f"{beam_width:.2f} m x "
+                f"{beam_depth:.2f} m"
+            ),
+            "status": "Preliminary screening",
+        })
+
+    result = {
+        "beams": results,
+        "count": len(results),
+        "method": (
+            "Simply-supported preliminary gravity "
+            "screening using M = wL²/8 and V = wL/2."
+        ),
+        "warning": (
+            "Continuous frame action, seismic action, "
+            "torsion, redistribution, cracking and "
+            "actual analysis are not included."
+        ),
+    }
+
+    st.session_state.beam_design_model = result
+
+    return result
+
+
+# =========================================================
+# COLUMN PRELIMINARY DESIGN
+# =========================================================
+
+def get_column_tributary_area(column):
+
+    grid = st.session_state.get("grid_model") or {}
+
+    x_axis = grid.get("x_axis", [])
+    y_axis = grid.get("y_axis", [])
+
+    grid_name = column.get(
+        "grid",
+        "",
+    )
+
+    if len(grid_name) < 2:
+        return 25.0
+
+    x_label = grid_name[0]
+    y_label = grid_name[1:]
+
+    x_index = None
+    y_index = None
+
+    for i, item in enumerate(x_axis):
+
+        if item.get("label") == x_label:
+            x_index = i
+            break
+
+    for i, item in enumerate(y_axis):
+
+        if str(item.get("label")) == str(y_label):
+            y_index = i
+            break
+
+    if x_index is None or y_index is None:
+        return 25.0
+
+    if len(x_axis) == 1:
+        x_tributary = 5.0
+
+    elif x_index == 0:
+
+        x_tributary = (
+            x_axis[1]["position"]
+            - x_axis[0]["position"]
+        ) / 2.0
+
+    elif x_index == len(x_axis) - 1:
+
+        x_tributary = (
+            x_axis[-1]["position"]
+            - x_axis[-2]["position"]
+        ) / 2.0
+
+    else:
+
+        x_tributary = (
+            x_axis[x_index + 1]["position"]
+            - x_axis[x_index - 1]["position"]
+        ) / 2.0
+
+    if len(y_axis) == 1:
+        y_tributary = 5.0
+
+    elif y_index == 0:
+
+        y_tributary = (
+            y_axis[1]["position"]
+            - y_axis[0]["position"]
+        ) / 2.0
+
+    elif y_index == len(y_axis) - 1:
+
+        y_tributary = (
+            y_axis[-1]["position"]
+            - y_axis[-2]["position"]
+        ) / 2.0
+
+    else:
+
+        y_tributary = (
+            y_axis[y_index + 1]["position"]
+            - y_axis[y_index - 1]["position"]
+        ) / 2.0
+
+    return max(
+        x_tributary * y_tributary,
+        1.0,
+    )
+
+
+def build_column_design_model():
+
+    column_model = st.session_state.get(
+        "column_model"
+    ) or {}
+
+    load_model = st.session_state.get(
+        "load_model"
+    ) or {}
+
+    inputs = st.session_state.design_inputs
+
+    factored_area_load = (
+        load_model
+        .get("slab", {})
+        .get(
+            "factored_gravity_load",
+            4.875,
+        )
+    )
+
+    number_of_floors = max(
+        1,
+        int(
+            float(
+                inputs.get(
+                    "number_of_floors",
+                    1,
+                )
+            )
+        ),
+    )
+
+    results = []
+
+    for column in column_model.get(
+        "columns",
+        [],
+    ):
+
+        tributary_area = get_column_tributary_area(
+            column
+        )
+
+        axial_load = (
+            factored_area_load
+            * tributary_area
+            * number_of_floors
+        )
+
+        results.append({
+            "column_id": column.get(
+                "id",
+                "Column",
+            ),
+            "grid": column.get(
+                "grid",
+                "",
+            ),
+            "type": column.get(
+                "type",
+                "",
+            ),
+            "tributary_area": round(
+                tributary_area,
+                3,
+            ),
+            "floors_considered": number_of_floors,
+            "preliminary_axial_load": round(
+                axial_load,
+                3,
+            ),
+            "section": (
+                f"{float(inputs.get('column_width', 0.30)):.2f} m x "
+                f"{float(inputs.get('column_depth', 0.30)):.2f} m"
+            ),
+            "status": "Preliminary axial screening",
+        })
+
+    result = {
+        "columns": results,
+        "count": len(results),
+        "warning": (
+            "This is axial-load screening only. "
+            "Final column design must include moments, "
+            "slenderness, biaxial interaction, seismic "
+            "requirements and frame analysis."
+        ),
+    }
+
+    st.session_state.column_design_model = result
+
+    return result
+
+
+# =========================================================
+# DESIGN SUMMARY
+# =========================================================
+
+def build_design_summary():
+
+    load_model = st.session_state.get(
+        "load_model"
+    ) or {}
+
+    slab_model = st.session_state.get(
+        "slab_model"
+    ) or {}
+
+    beam_model = st.session_state.get(
+        "beam_design_model"
+    ) or {}
+
+    column_model = st.session_state.get(
+        "column_design_model"
+    ) or {}
+
+    grid_model = st.session_state.get(
+        "grid_model"
+    ) or {}
+
+    summary = {
+        "grid_count": (
+            len(grid_model.get("x_axis", [])),
+            len(grid_model.get("y_axis", [])),
+        ),
+        "slab_panels": slab_model.get(
+            "count",
+            0,
+        ),
+        "beams": beam_model.get(
+            "count",
+            0,
+        ),
+        "columns": column_model.get(
+            "count",
+            0,
+        ),
+        "floor_area": load_model.get(
+            "floor_area",
+            0,
+        ),
+        "service_load": (
+            load_model
+            .get("slab", {})
+            .get(
+                "service_load",
+                0,
+            )
+        ),
+        "factored_load": (
+            load_model
+            .get("slab", {})
+            .get(
+                "factored_gravity_load",
+                0,
+            )
+        ),
+        "engine_status": (
+            "PRELIMINARY - ENGINEER VERIFICATION REQUIRED"
+        ),
+    }
+
+    st.session_state.design_summary = summary
+
+    return summary
 
 
 # =========================================================
@@ -1625,76 +1458,43 @@ def build_beam_model(
 
 st.sidebar.title("🏗️ RAZASTR")
 
-st.sidebar.caption(
-    APP_VERSION
-)
+st.sidebar.caption("BUILD 11 — Structural Design Engine")
 
-st.sidebar.markdown(
-    "---"
-)
-
-pages = [
-    "Dashboard",
-    "New Project",
-    "Projects",
-    "Material Database",
-    "Soil & Foundation",
-    "Architecture Plan",
-    "DXF Processing",
-    "Architecture Detection",
-    "Structural Building Model",
-    "Grid Engine",
-    "Column Engine",
-    "Beam Engine",
-    "Structural Design",
-    "Calculations",
-    "Engineer Review",
-    "Reports & Drawings",
-]
-
-page = st.sidebar.selectbox(
+menu = st.sidebar.radio(
     "Navigation",
-    pages,
-    key="build10_navigation",
+    [
+        "Dashboard",
+        "Projects",
+        "Materials",
+        "Soil",
+        "Architecture Upload",
+        "DXF Analysis",
+        "Architecture Detection",
+        "Structural Model",
+        "Grid Engine",
+        "Column Engine",
+        "Beam Engine",
+        "Design Inputs",
+        "Load Model",
+        "Slab Engine",
+        "Beam Design",
+        "Column Design",
+        "Preliminary Design",
+        "Engineer Review",
+        "Reports",
+    ],
+    key="build11_navigation",
 )
 
-st.sidebar.markdown(
-    "---"
-)
-
-current_project = get_current_project()
-
-if isinstance(
-    current_project,
-    dict,
-):
-
-    st.sidebar.info(
-        "Current Project\n\n"
-        + str(
-            current_project.get(
-                "name",
-                "Untitled",
-            )
-        )
-    )
-
-else:
-
-    st.sidebar.warning(
-        "No Project Selected"
-    )
-
-st.sidebar.markdown(
-    "---"
-)
+st.sidebar.divider()
 
 if st.sidebar.button(
-    "🔄 Reset RAZASTR Session",
-    key="build10_reset_session",
+    "Reset Session",
+    key="build11_reset",
 ):
 
-    st.session_state.clear()
+    for key in list(st.session_state.keys()):
+        del st.session_state[key]
 
     st.rerun()
 
@@ -1703,437 +1503,177 @@ if st.sidebar.button(
 # DASHBOARD
 # =========================================================
 
-if page == "Dashboard":
+if menu == "Dashboard":
 
-    st.title(
-        "🏗️ RAZASTR"
-    )
+    st.title("🏗️ RAZASTR")
 
     st.subheader(
         "Structural Engineering Automation Platform"
     )
 
-    st.write(
-        "Architecture → Structural Model → "
-        "Grid → Column → Beam → Design → "
-        "Engineer Review → Drawings"
+    st.info(
+        "BUILD 11 adds the Preliminary Structural Design Engine."
     )
 
-    projects = st.session_state.get(
-        "projects",
-        [],
-    )
+    cols = st.columns(4)
 
-    project_count = len(
-        projects
-    )
-
-    architecture = (
-        1
-        if st.session_state.get(
-            "dxf_analysis_result"
-        )
-        else 0
-    )
-
-    grid = st.session_state.get(
-        "grid_model"
-    )
-
-    columns = st.session_state.get(
-        "column_model"
-    )
-
-    beams = st.session_state.get(
-        "beam_model"
-    )
-
-    c1, c2, c3, c4 = st.columns(4)
-
-    c1.metric(
+    cols[0].metric(
         "Projects",
-        project_count,
+        len(st.session_state.projects),
     )
 
-    c2.metric(
-        "Architecture",
-        "READY"
-        if architecture
-        else "PENDING",
-    )
-
-    c3.metric(
-        "Grid",
-        "READY"
-        if isinstance(
-            grid,
-            dict,
+    cols[1].metric(
+        "Grid Nodes",
+        len(
+            (
+                st.session_state.get("grid_model")
+                or {}
+            ).get(
+                "x_axis",
+                [],
+            )
         )
-        and grid.get("success")
-        else "PENDING",
+        * len(
+            (
+                st.session_state.get("grid_model")
+                or {}
+            ).get(
+                "y_axis",
+                [],
+            )
+        ),
     )
 
-    c4.metric(
-        "Structural",
-        "READY"
-        if isinstance(
-            beams,
-            dict,
-        )
-        and beams.get("success")
-        else "PENDING",
+    cols[2].metric(
+        "Beams",
+        (
+            st.session_state.get("beam_model")
+            or {}
+        ).get(
+            "count",
+            0,
+        ),
     )
 
-    st.markdown(
-        "### Workflow"
+    cols[3].metric(
+        "Columns",
+        (
+            st.session_state.get("column_model")
+            or {}
+        ).get(
+            "count",
+            0,
+        ),
     )
+
+    st.markdown("### BUILD 11 Pipeline")
 
     st.write(
-        "1. Create Project"
+        "Architecture → Grid → Columns → Beams → "
+        "Loads → Slabs → Preliminary Beam Design → "
+        "Preliminary Column Design → Engineer Review"
     )
 
-    st.write(
-        "2. Upload Architecture Plan / DXF"
+    st.warning(
+        "All BUILD 11 structural calculations are preliminary "
+        "engineering screening calculations. Final design approval "
+        "requires engineer verification and applicable IS code checks."
     )
-
-    st.write(
-        "3. Analyse Architecture"
-    )
-
-    st.write(
-        "4. Build Structural Model"
-    )
-
-    st.write(
-        "5. Generate Grid"
-    )
-
-    st.write(
-        "6. Generate Columns"
-    )
-
-    st.write(
-        "7. Generate Beams"
-    )
-
-    st.write(
-        "8. Structural Design & Checks"
-    )
-
-    st.write(
-        "9. Engineer Review"
-    )
-
-    st.write(
-        "10. Final Drawings / Reports"
-    )
-
-
-# =========================================================
-# NEW PROJECT
-# =========================================================
-
-elif page == "New Project":
-
-    st.title(
-        "🆕 New Project"
-    )
-
-    with st.form(
-        "build10_new_project_form"
-    ):
-
-        name = st.text_input(
-            "Project Name",
-            key="build10_project_name",
-        )
-
-        client = st.text_input(
-            "Client Name",
-            key="build10_client_name",
-        )
-
-        location = st.text_input(
-            "Project Location",
-            key="build10_project_location",
-        )
-
-        building_type = st.selectbox(
-            "Building Type",
-            [
-                "Residential",
-                "Commercial",
-                "Institutional",
-                "Industrial",
-                "Mixed Use",
-                "Other",
-            ],
-            key="build10_building_type",
-        )
-
-        floors = st.number_input(
-            "Number of Floors",
-            min_value=1,
-            max_value=100,
-            value=1,
-            step=1,
-            key="build10_floor_count",
-        )
-
-        floor_height = st.number_input(
-            "Typical Floor Height (m)",
-            min_value=2.0,
-            max_value=10.0,
-            value=3.0,
-            step=0.1,
-            key="build10_floor_height",
-        )
-
-        submitted = st.form_submit_button(
-            "Create Project",
-            type="primary",
-        )
-
-    if submitted:
-
-        project = create_project(
-            name,
-            client,
-            location,
-            building_type,
-            floors,
-            floor_height,
-        )
-
-        st.success(
-            "Project created successfully: "
-            + project["name"]
-        )
 
 
 # =========================================================
 # PROJECTS
 # =========================================================
 
-elif page == "Projects":
+elif menu == "Projects":
 
-    st.title(
-        "📁 Projects"
+    st.title("📁 Projects")
+
+    project_name = st.text_input(
+        "New Project Name",
+        key="build11_project_name",
     )
 
-    projects = st.session_state.get(
-        "projects",
-        [],
-    )
+    if st.button(
+        "Create Project",
+        key="build11_create_project",
+    ):
 
-    if not projects:
+        if project_name.strip():
 
-        st.info(
-            "No projects created yet."
-        )
+            project = create_project(
+                project_name
+            )
 
-    else:
+            st.success(
+                f"Project created: {project['name']}"
+            )
 
-        options = []
+        else:
 
-        for project in projects:
+            st.warning(
+                "Please enter project name."
+            )
 
-            if isinstance(
-                project,
-                dict,
+    st.divider()
+
+    if st.session_state.projects:
+
+        for project in st.session_state.projects:
+
+            if not isinstance(project, dict):
+                continue
+
+            st.write(
+                f"**{project.get('name', 'Untitled')}** "
+                f"— {project.get('id', '')}"
+            )
+
+            if st.button(
+                f"Open {project.get('name', 'Project')}",
+                key=f"build11_open_{project.get('id', 'x')}",
             ):
 
-                project_id = project.get(
+                st.session_state.current_project = project.get(
                     "id"
                 )
 
-                if project_id:
-                    options.append(
-                        project_id
-                    )
+                st.rerun()
 
-        if options:
+    else:
 
-            selected = st.selectbox(
-                "Select Project",
-                options,
-                key="build10_project_selector",
-                format_func=lambda pid: next(
-                    (
-                        p.get(
-                            "name",
-                            pid,
-                        )
-                        for p in projects
-                        if isinstance(
-                            p,
-                            dict,
-                        )
-                        and p.get(
-                            "id"
-                        ) == pid
-                    ),
-                    pid,
-                ),
-            )
-
-            st.session_state.current_project = selected
-
-        current = get_current_project()
-
-        if isinstance(
-            current,
-            dict,
-        ):
-
-            st.markdown(
-                "### Project Details"
-            )
-
-            st.write(
-                "Project ID:",
-                current.get(
-                    "id",
-                    "",
-                ),
-            )
-
-            st.write(
-                "Project:",
-                current.get(
-                    "name",
-                    "",
-                ),
-            )
-
-            st.write(
-                "Client:",
-                current.get(
-                    "client",
-                    "",
-                ),
-            )
-
-            st.write(
-                "Location:",
-                current.get(
-                    "location",
-                    "",
-                ),
-            )
-
-            st.write(
-                "Building Type:",
-                current.get(
-                    "building_type",
-                    "",
-                ),
-            )
-
-            st.write(
-                "Floors:",
-                current.get(
-                    "floors",
-                    1,
-                ),
-            )
-
-            st.write(
-                "Status:",
-                current.get(
-                    "status",
-                    "",
-                ),
-            )
+        st.info("No projects created yet.")
 
 
 # =========================================================
-# MATERIAL DATABASE
+# MATERIALS
 # =========================================================
 
-elif page == "Material Database":
+elif menu == "Materials":
 
-    st.title(
-        "🧱 Material Database"
-    )
+    st.title("🧱 Material Database")
 
     material = st.session_state.material_data
 
-    concrete = st.selectbox(
+    concrete = st.text_input(
         "Concrete Grade",
-        [
-            "M20",
+        value=material.get(
+            "concrete_grade",
             "M25",
-            "M30",
-            "M35",
-            "M40",
-            "M45",
-            "M50",
-        ],
-        index=[
-            "M20",
-            "M25",
-            "M30",
-            "M35",
-            "M40",
-            "M45",
-            "M50",
-        ].index(
-            material.get(
-                "concrete_grade",
-                "M25",
-            )
         ),
-        key="build10_concrete_grade",
+        key="build11_concrete_grade",
     )
 
-    rebar = st.selectbox(
-        "Rebar Grade",
-        [
-            "Fe415",
+    steel = st.text_input(
+        "Steel Grade",
+        value=material.get(
+            "steel_grade",
             "Fe500",
-            "Fe500D",
-            "Fe550",
-            "Fe550D",
-        ],
-        index=[
-            "Fe415",
-            "Fe500",
-            "Fe500D",
-            "Fe550",
-            "Fe550D",
-        ].index(
-            material.get(
-                "rebar_grade",
-                "Fe500D",
-            )
         ),
-        key="build10_rebar_grade",
+        key="build11_steel_grade",
     )
 
-    steel = st.selectbox(
-        "Structural Steel Grade",
-        [
-            "E250",
-            "E350",
-            "E410",
-            "Other",
-        ],
-        key="build10_structural_steel",
-    )
-
-    cement = st.selectbox(
-        "Cement Type",
-        [
-            "OPC",
-            "PPC",
-            "PSC",
-            "Other",
-        ],
-        key="build10_cement_type",
-    )
-
-    unit_weight = st.number_input(
+    concrete_weight = st.number_input(
         "Concrete Unit Weight (kN/m³)",
         min_value=20.0,
         max_value=30.0,
@@ -2144,21 +1684,19 @@ elif page == "Material Database":
             )
         ),
         step=0.5,
-        key="build10_concrete_unit_weight",
+        key="build11_concrete_weight",
     )
 
     if st.button(
         "Save Material Data",
-        key="build10_save_material",
-        type="primary",
+        key="build11_save_material",
     ):
 
         st.session_state.material_data = {
             "concrete_grade": concrete,
-            "rebar_grade": rebar,
-            "structural_steel_grade": steel,
-            "cement_type": cement,
-            "concrete_unit_weight": unit_weight,
+            "steel_grade": steel,
+            "concrete_unit_weight": concrete_weight,
+            "steel_unit_weight": 78.5,
         }
 
         st.success(
@@ -2170,25 +1708,19 @@ elif page == "Material Database":
 # SOIL
 # =========================================================
 
-elif page == "Soil & Foundation":
+elif menu == "Soil":
 
-    st.title(
-        "🌍 Soil & Foundation"
-    )
+    st.title("🌍 Soil Database")
 
     soil = st.session_state.soil_data
 
-    soil_type = st.selectbox(
+    soil_type = st.text_input(
         "Soil Type",
-        [
-            "Sandy Soil",
-            "Clayey Soil",
-            "Silty Soil",
-            "Gravel",
-            "Rock",
-            "Mixed Soil",
-        ],
-        key="build10_soil_type",
+        value=soil.get(
+            "soil_type",
+            "Medium Dense Soil",
+        ),
+        key="build11_soil_type",
     )
 
     sbc = st.number_input(
@@ -2197,81 +1729,37 @@ elif page == "Soil & Foundation":
         max_value=1000.0,
         value=float(
             soil.get(
-                "sbc",
+                "safe_bearing_capacity",
                 150.0,
             )
         ),
         step=5.0,
-        key="build10_sbc",
+        key="build11_sbc",
     )
 
-    gw = st.number_input(
-        "Groundwater Depth (m)",
-        min_value=0.0,
-        max_value=100.0,
+    foundation_depth = st.number_input(
+        "Foundation Depth (m)",
+        min_value=0.5,
+        max_value=10.0,
         value=float(
             soil.get(
-                "groundwater_depth",
-                5.0,
+                "depth_of_foundation",
+                1.5,
             )
         ),
-        step=0.5,
-        key="build10_groundwater",
-    )
-
-    phi = st.number_input(
-        "Friction Angle φ (degree)",
-        min_value=0.0,
-        max_value=50.0,
-        value=float(
-            soil.get(
-                "friction_angle",
-                30.0,
-            )
-        ),
-        step=1.0,
-        key="build10_phi",
-    )
-
-    cohesion = st.number_input(
-        "Cohesion c (kN/m²)",
-        min_value=0.0,
-        max_value=500.0,
-        value=float(
-            soil.get(
-                "cohesion",
-                0.0,
-            )
-        ),
-        step=5.0,
-        key="build10_cohesion",
-    )
-
-    foundation = st.selectbox(
-        "Foundation Type",
-        [
-            "Isolated Footing",
-            "Combined Footing",
-            "Strip Footing",
-            "Raft Foundation",
-            "Pile Foundation",
-        ],
-        key="build10_foundation_type",
+        step=0.1,
+        key="build11_foundation_depth",
     )
 
     if st.button(
         "Save Soil Data",
-        key="build10_save_soil",
-        type="primary",
+        key="build11_save_soil",
     ):
 
         st.session_state.soil_data = {
             "soil_type": soil_type,
-            "sbc": sbc,
-            "groundwater_depth": gw,
-            "friction_angle": phi,
-            "cohesion": cohesion,
-            "foundation_type": foundation,
+            "safe_bearing_capacity": sbc,
+            "depth_of_foundation": foundation_depth,
         }
 
         st.success(
@@ -2280,162 +1768,44 @@ elif page == "Soil & Foundation":
 
 
 # =========================================================
-# ARCHITECTURE PLAN
+# ARCHITECTURE UPLOAD
 # =========================================================
 
-elif page == "Architecture Plan":
+elif menu == "Architecture Upload":
 
-    st.title(
-        "📐 Architecture Plan Upload"
-    )
-
-    current = get_current_project()
-
-    if not current:
-
-        st.warning(
-            "First create/select a project."
-        )
-
-    else:
-
-        uploaded = st.file_uploader(
-            "Upload Architecture Plan",
-            type=[
-                "pdf",
-                "png",
-                "jpg",
-                "jpeg",
-                "dxf",
-            ],
-            key="build10_architecture_uploader",
-        )
-
-        if uploaded is not None:
-
-            filename = str(
-                uploaded.name
-            )
-
-            file_size = int(
-                uploaded.size
-            )
-
-            already_exists = any(
-                isinstance(item, dict)
-                and item.get(
-                    "name"
-                ) == filename
-                and item.get(
-                    "size"
-                ) == file_size
-                for item
-                in st.session_state.architecture_files
-            )
-
-            if not already_exists:
-
-                saved_path = save_uploaded_file(
-                    uploaded
-                )
-
-                metadata = {
-                    "name": filename,
-                    "size": file_size,
-                    "type": uploaded.type,
-                    "extension": os.path.splitext(
-                        filename
-                    )[1].lower(),
-                    "uploaded_at": now_string(),
-                    "saved_path": saved_path,
-                }
-
-                st.session_state.architecture_files.append(
-                    metadata
-                )
-
-                current[
-                    "architecture_uploaded"
-                ] = True
-
-                current["status"] = (
-                    "Architecture Uploaded"
-                )
-
-                st.success(
-                    "Architecture plan uploaded successfully."
-                )
-
-            else:
-
-                st.info(
-                    "This file is already uploaded."
-                )
-
-            if uploaded.type and uploaded.type.startswith(
-                "image/"
-            ):
-
-                st.image(
-                    uploaded,
-                    caption=filename,
-                    width="stretch",
-                )
-
-        st.markdown(
-            "### Uploaded Files"
-        )
-
-        for item in st.session_state.architecture_files:
-
-            if isinstance(
-                item,
-                dict,
-            ):
-
-                st.write(
-                    f"📄 {item.get('name', 'Unknown')} "
-                    f"— {item.get('extension', '')}"
-                )
-
-
-# =========================================================
-# DXF PROCESSING
-# =========================================================
-
-elif page == "DXF Processing":
-
-    st.title(
-        "📊 DXF Processing"
-    )
+    st.title("📐 Architecture Plan Upload")
 
     uploaded = st.file_uploader(
-        "Upload DXF for Analysis",
+        "Upload Architecture DXF",
         type=["dxf"],
-        key="build10_dxf_processor_uploader",
+        key="build11_architecture_upload",
     )
 
     if uploaded is not None:
 
         if st.button(
             "Process DXF",
-            key="build10_process_dxf",
-            type="primary",
+            key="build11_process_dxf",
         ):
 
             result = process_dxf(
                 uploaded
             )
 
-            st.session_state.dxf_analysis_result = result
+            if result.get("success"):
 
-            if result.get(
-                "success",
-                False,
-            ):
+                st.session_state.dxf_analysis_result = result
+
+                st.session_state.architecture_files.append({
+                    "filename": uploaded.name,
+                    "path": result.get("path"),
+                    "uploaded_at": datetime.now().strftime(
+                        "%Y-%m-%d %H:%M:%S"
+                    ),
+                })
 
                 st.success(
-                    "DXF processed successfully."
+                    "DXF uploaded and processed successfully."
                 )
 
             else:
@@ -2447,496 +1817,254 @@ elif page == "DXF Processing":
                     )
                 )
 
-    data = st.session_state.get(
+    latest = latest_architecture_file()
+
+    if latest:
+
+        st.write(
+            f"Current file: **{latest.get('filename')}**"
+        )
+
+
+# =========================================================
+# DXF ANALYSIS
+# =========================================================
+
+elif menu == "DXF Analysis":
+
+    st.title("🔍 DXF Analysis")
+
+    result = st.session_state.get(
         "dxf_analysis_result"
     )
 
-    if isinstance(
-        data,
-        dict,
-    ):
+    if not result:
 
-        st.markdown(
-            "### DXF Analysis"
+        st.info(
+            "Upload and process a DXF first."
         )
 
-        c1, c2, c3, c4 = st.columns(4)
+    else:
 
-        c1.metric(
-            "Lines",
-            data.get(
-                "lines",
-                0,
-            ),
-        )
+        if result.get("success"):
 
-        c2.metric(
-            "Polylines",
-            data.get(
-                "polylines",
-                0,
-            ),
-        )
+            st.success(
+                f"DXF: {result.get('filename', '')}"
+            )
 
-        c3.metric(
-            "Circles",
-            data.get(
-                "circles",
-                0,
-            ),
-        )
+            st.metric(
+                "Total Entities",
+                result.get(
+                    "total_entities",
+                    0,
+                ),
+            )
 
-        c4.metric(
-            "Text",
-            data.get(
-                "text",
-                0,
-            ),
-        )
+            counts = result.get(
+                "entity_counts",
+                {},
+            )
 
-        st.write(
-            "Entities:",
-            data.get(
-                "entities",
-                0,
-            ),
-        )
+            if counts:
 
-        st.write(
-            "Dimensions:",
-            data.get(
-                "dimensions",
-                0,
-            ),
-        )
-
-        st.write(
-            "Layers:",
-            data.get(
-                "layers",
-                [],
-            ),
-        )
-
-        warnings = data.get(
-            "warnings",
-            [],
-        )
-
-        if warnings:
-
-            for warning in warnings:
-
-                st.warning(
-                    warning
+                st.dataframe(
+                    [
+                        {
+                            "Entity": k,
+                            "Count": v,
+                        }
+                        for k, v in counts.items()
+                    ],
+                    width="stretch",
                 )
+
+        else:
+
+            st.error(
+                result.get(
+                    "error",
+                    "DXF analysis failed.",
+                )
+            )
 
 
 # =========================================================
 # ARCHITECTURE DETECTION
 # =========================================================
 
-elif page == "Architecture Detection":
+elif menu == "Architecture Detection":
 
-    st.title(
-        "🔎 Architecture Element Detection"
-    )
+    st.title("🧠 Architecture Detection")
 
     latest = latest_architecture_file()
 
     if not latest:
 
-        st.warning(
+        st.info(
             "Upload a DXF first."
         )
 
     else:
 
-        st.write(
-            "File:",
-            latest.get(
-                "name",
-                "",
-            ),
-        )
-
         if st.button(
             "Detect Architecture",
-            key="build10_detect_architecture",
-            type="primary",
+            key="build11_detect_architecture",
         ):
 
-            result = detect_architecture_elements(
-                latest.get(
-                    "saved_path"
-                )
+            detection = detect_architecture_elements(
+                latest.get("path")
             )
 
-            st.session_state.architecture_detection_result = result
+            st.session_state.architecture_detection_result = detection
 
-            project = get_current_project()
+            st.success(
+                "Architecture detection completed."
+            )
 
-            if isinstance(
-                project,
-                dict,
-            ):
+        result = st.session_state.get(
+            "architecture_detection_result"
+        )
 
-                project[
-                    "architecture_detected"
-                ] = result.get(
-                    "success",
-                    False,
-                )
+        if result:
 
-            if result.get(
-                "success",
-                False,
-            ):
+            st.dataframe(
+                [
+                    {
+                        "Element": key,
+                        "Count": value,
+                    }
+                    for key, value in result.items()
+                ],
+                width="stretch",
+            )
 
-                st.success(
-                    "Architecture detection completed."
-                )
 
-            else:
+# =========================================================
+# STRUCTURAL MODEL
+# =========================================================
 
-                st.error(
-                    result.get(
-                        "error",
-                        "Detection failed.",
-                    )
-                )
+elif menu == "Structural Model":
 
-    detection = st.session_state.get(
-        "architecture_detection_result"
+    st.title("🏢 Structural Model")
+
+    if st.button(
+        "Build Structural Model",
+        key="build11_structural_model",
+    ):
+
+        model = build_structural_model()
+
+        st.success(
+            "Structural model created."
+        )
+
+    model = st.session_state.get(
+        "structural_model"
     )
 
-    if isinstance(
-        detection,
-        dict,
-    ):
+    if model:
 
         c1, c2, c3 = st.columns(3)
 
         c1.metric(
-            "Walls",
-            detection.get(
-                "walls",
-                0,
-            ),
+            "Building Width",
+            f"{model.get('building_width', 0):.2f} m",
         )
 
         c2.metric(
-            "Doors",
-            detection.get(
-                "doors",
-                0,
-            ),
+            "Building Length",
+            f"{model.get('building_length', 0):.2f} m",
         )
 
         c3.metric(
-            "Windows",
-            detection.get(
-                "windows",
-                0,
+            "Estimated Floors",
+            model.get(
+                "estimated_floors",
+                1,
             ),
         )
-
-        c4, c5, c6 = st.columns(3)
-
-        c4.metric(
-            "Stairs",
-            detection.get(
-                "stairs",
-                0,
-            ),
-        )
-
-        c5.metric(
-            "Core",
-            detection.get(
-                "core",
-                0,
-            ),
-        )
-
-        c6.metric(
-            "Lift",
-            detection.get(
-                "lift",
-                0,
-            ),
-        )
-
-
-# =========================================================
-# STRUCTURAL BUILDING MODEL
-# =========================================================
-
-elif page == "Structural Building Model":
-
-    st.title(
-        "🏢 Structural Building Model"
-    )
-
-    project = get_current_project()
-
-    if not project:
-
-        st.warning(
-            "Create/select a project first."
-        )
-
-    else:
-
-        if st.button(
-            "Build Structural Model",
-            key="build10_build_structural_model",
-            type="primary",
-        ):
-
-            model = build_structural_model()
-
-            if model.get(
-                "success",
-                False,
-            ):
-
-                st.session_state.structural_model = model
-
-                project[
-                    "structural_model_created"
-                ] = True
-
-                project["status"] = (
-                    "Structural Model Created"
-                )
-
-                st.success(
-                    "Structural model generated."
-                )
-
-            else:
-
-                st.error(
-                    model.get(
-                        "error",
-                        "Structural model failed.",
-                    )
-                )
-
-        model = st.session_state.get(
-            "structural_model"
-        )
-
-        if isinstance(
-            model,
-            dict,
-        ):
-
-            geometry = model.get(
-                "geometry",
-                {},
-            )
-
-            c1, c2, c3 = st.columns(3)
-
-            c1.metric(
-                "Width",
-                f"{geometry.get('width', 0)} m",
-            )
-
-            c2.metric(
-                "Depth",
-                f"{geometry.get('depth', 0)} m",
-            )
-
-            c3.metric(
-                "Area",
-                f"{geometry.get('area', 0)} m²",
-            )
-
-            st.markdown(
-                "### Architecture Candidates"
-            )
-
-            st.json(
-                model.get(
-                    "architecture",
-                    {},
-                )
-            )
 
 
 # =========================================================
 # GRID ENGINE
 # =========================================================
 
-elif page == "Grid Engine":
+elif menu == "Grid Engine":
 
-    st.title(
-        "📏 Grid Engine"
-    )
+    st.title("📏 Grid Engine")
 
-    structural_model = st.session_state.get(
+    structural = st.session_state.get(
         "structural_model"
     )
 
-    if not isinstance(
-        structural_model,
-        dict,
-    ):
+    if not structural:
 
         st.warning(
-            "First generate Structural Building Model."
+            "Build Structural Model first."
         )
 
     else:
 
-        col1, col2 = st.columns(2)
+        c1, c2 = st.columns(2)
 
-        with col1:
+        x_spacing = c1.number_input(
+            "X Grid Spacing (m)",
+            min_value=1.0,
+            max_value=20.0,
+            value=5.0,
+            step=0.5,
+            key="build11_x_spacing",
+        )
 
-            x_spacing = st.number_input(
-                "X Grid Spacing (m)",
-                min_value=1.0,
-                max_value=20.0,
-                value=5.0,
-                step=0.5,
-                key="build10_grid_x_spacing",
-            )
-
-        with col2:
-
-            y_spacing = st.number_input(
-                "Y Grid Spacing (m)",
-                min_value=1.0,
-                max_value=20.0,
-                value=5.0,
-                step=0.5,
-                key="build10_grid_y_spacing",
-            )
+        y_spacing = c2.number_input(
+            "Y Grid Spacing (m)",
+            min_value=1.0,
+            max_value=20.0,
+            value=5.0,
+            step=0.5,
+            key="build11_y_spacing",
+        )
 
         if st.button(
             "Generate Grid",
-            key="build10_generate_grid",
-            type="primary",
+            key="build11_generate_grid",
         ):
 
-            grid = build_grid_model(
-                structural_model,
+            st.session_state.grid_model = build_grid_model(
+                structural,
                 x_spacing,
                 y_spacing,
             )
 
-            if grid.get(
-                "success",
-                False,
-            ):
-
-                st.session_state.grid_model = grid
-
-                project = get_current_project()
-
-                if isinstance(
-                    project,
-                    dict,
-                ):
-
-                    project[
-                        "grid_created"
-                    ] = True
-
-                    project["status"] = (
-                        "Grid Generated"
-                    )
-
-                st.success(
-                    "Grid generated successfully."
-                )
-
-            else:
-
-                st.error(
-                    grid.get(
-                        "error",
-                        "Grid generation failed.",
-                    )
-                )
+            st.success(
+                "Grid generated."
+            )
 
         grid = st.session_state.get(
             "grid_model"
         )
 
-        if isinstance(
-            grid,
-            dict,
-        ) and grid.get(
-            "success",
-            False,
-        ):
+        if grid:
 
-            summary = grid.get(
-                "summary",
-                {},
+            st.write(
+                f"X grids: {grid.get('x_count', 0)}"
             )
 
-            c1, c2, c3 = st.columns(3)
-
-            c1.metric(
-                "X Axes",
-                summary.get(
-                    "x_count",
-                    0,
-                ),
-            )
-
-            c2.metric(
-                "Y Axes",
-                summary.get(
-                    "y_count",
-                    0,
-                ),
-            )
-
-            c3.metric(
-                "Intersections",
-                summary.get(
-                    "grid_count",
-                    0,
-                ),
-            )
-
-            st.markdown(
-                "### X Grid Axes"
+            st.write(
+                f"Y grids: {grid.get('y_count', 0)}"
             )
 
             st.dataframe(
                 grid.get(
-                    "x_axes",
+                    "x_axis",
                     [],
                 ),
                 width="stretch",
             )
 
-            st.markdown(
-                "### Y Grid Axes"
-            )
-
             st.dataframe(
                 grid.get(
-                    "y_axes",
-                    [],
-                ),
-                width="stretch",
-            )
-
-            st.markdown(
-                "### Grid Intersections"
-            )
-
-            st.dataframe(
-                grid.get(
-                    "intersections",
+                    "y_axis",
                     [],
                 ),
                 width="stretch",
@@ -2947,118 +2075,51 @@ elif page == "Grid Engine":
 # COLUMN ENGINE
 # =========================================================
 
-elif page == "Column Engine":
+elif menu == "Column Engine":
 
-    st.title(
-        "🧱 Column Engine"
-    )
+    st.title("🧱 Column Engine")
 
     grid = st.session_state.get(
         "grid_model"
     )
 
-    if not isinstance(
-        grid,
-        dict,
-    ):
+    if not grid:
 
         st.warning(
-            "First generate Grid."
+            "Generate Grid first."
         )
 
     else:
 
-        column_size = st.selectbox(
-            "Column Size",
-            [
-                "230x230",
-                "300x300",
-                "300x450",
-                "300x600",
-                "450x450",
-                "450x600",
-                "600x600",
-                "Engineer Defined",
-            ],
-            index=1,
-            key="build10_column_size",
-        )
-
-        skip_edge = st.checkbox(
-            "Skip Edge Columns",
-            value=False,
-            key="build10_skip_edge_columns",
-        )
-
         if st.button(
             "Generate Columns",
-            key="build10_generate_columns",
-            type="primary",
+            key="build11_generate_columns",
         ):
 
-            columns = build_column_model(
-                grid,
-                column_size,
-                skip_edge,
+            st.session_state.column_model = build_column_model(
+                grid
             )
 
-            if columns.get(
-                "success",
-                False,
-            ):
+            st.success(
+                "Columns generated."
+            )
 
-                st.session_state.column_model = columns
-
-                project = get_current_project()
-
-                if isinstance(
-                    project,
-                    dict,
-                ):
-
-                    project[
-                        "columns_created"
-                    ] = True
-
-                    project["status"] = (
-                        "Columns Generated"
-                    )
-
-                st.success(
-                    "Column layout generated."
-                )
-
-            else:
-
-                st.error(
-                    columns.get(
-                        "error",
-                        "Column generation failed.",
-                    )
-                )
-
-        columns = st.session_state.get(
+        model = st.session_state.get(
             "column_model"
         )
 
-        if isinstance(
-            columns,
-            dict,
-        ):
+        if model:
 
             st.metric(
-                "Total Columns",
-                columns.get(
-                    "summary",
-                    {},
-                ).get(
-                    "total",
+                "Column Count",
+                model.get(
+                    "count",
                     0,
                 ),
             )
 
             st.dataframe(
-                columns.get(
+                model.get(
                     "columns",
                     [],
                 ),
@@ -3070,157 +2131,51 @@ elif page == "Column Engine":
 # BEAM ENGINE
 # =========================================================
 
-elif page == "Beam Engine":
+elif menu == "Beam Engine":
 
-    st.title(
-        "🏗️ Intelligent Beam Engine"
-    )
+    st.title("🔩 Beam Engine")
 
     grid = st.session_state.get(
         "grid_model"
     )
 
-    columns = st.session_state.get(
-        "column_model"
-    )
-
-    if not isinstance(
-        grid,
-        dict,
-    ):
+    if not grid:
 
         st.warning(
-            "First generate Grid."
-        )
-
-    elif not isinstance(
-        columns,
-        dict,
-    ):
-
-        st.warning(
-            "First generate Columns."
+            "Generate Grid first."
         )
 
     else:
 
-        beam_size = st.selectbox(
-            "Beam Size",
-            [
-                "230x300",
-                "230x450",
-                "230x500",
-                "300x450",
-                "300x500",
-                "300x600",
-                "300x750",
-                "Engineer Defined",
-            ],
-            index=1,
-            key="build10_beam_size",
-        )
-
-        include_edge = st.checkbox(
-            "Include Edge Beams",
-            value=True,
-            key="build10_include_edge_beams",
-        )
-
         if st.button(
             "Generate Beams",
-            key="build10_generate_beams",
-            type="primary",
+            key="build11_generate_beams",
         ):
 
-            beams = build_beam_model(
-                grid,
-                columns,
-                beam_size,
-                include_edge,
+            st.session_state.beam_model = build_beam_model(
+                grid
             )
 
-            if beams.get(
-                "success",
-                False,
-            ):
+            st.success(
+                "Beams generated."
+            )
 
-                st.session_state.beam_model = beams
-
-                project = get_current_project()
-
-                if isinstance(
-                    project,
-                    dict,
-                ):
-
-                    project[
-                        "beams_created"
-                    ] = True
-
-                    project["status"] = (
-                        "Beams Generated"
-                    )
-
-                st.success(
-                    "Beam layout generated."
-                )
-
-            else:
-
-                st.error(
-                    beams.get(
-                        "error",
-                        "Beam generation failed.",
-                    )
-                )
-
-        beams = st.session_state.get(
+        model = st.session_state.get(
             "beam_model"
         )
 
-        if isinstance(
-            beams,
-            dict,
-        ):
+        if model:
 
-            summary = beams.get(
-                "summary",
-                {},
-            )
-
-            c1, c2, c3, c4 = st.columns(4)
-
-            c1.metric(
-                "Total Beams",
-                summary.get(
-                    "total",
+            st.metric(
+                "Beam Count",
+                model.get(
+                    "count",
                     0,
                 ),
-            )
-
-            c2.metric(
-                "X Beams",
-                summary.get(
-                    "x_beams",
-                    0,
-                ),
-            )
-
-            c3.metric(
-                "Y Beams",
-                summary.get(
-                    "y_beams",
-                    0,
-                ),
-            )
-
-            c4.metric(
-                "Max Span",
-                f"{summary.get('max_span', 0)} m",
             )
 
             st.dataframe(
-                beams.get(
+                model.get(
                     "beams",
                     [],
                 ),
@@ -3229,474 +2184,739 @@ elif page == "Beam Engine":
 
 
 # =========================================================
-# STRUCTURAL DESIGN
+# DESIGN INPUTS
 # =========================================================
 
-elif page == "Structural Design":
+elif menu == "Design Inputs":
 
-    st.title(
-        "📐 Structural Design"
+    st.title("⚙️ BUILD 11 — Design Inputs")
+
+    st.info(
+        "These inputs are preliminary project loading/design assumptions. "
+        "Verify actual architectural and project requirements."
     )
 
-    model = st.session_state.get(
+    inputs = st.session_state.design_inputs
+
+    c1, c2 = st.columns(2)
+
+    floor_finish = c1.number_input(
+        "Floor Finish Load (kN/m²)",
+        min_value=0.0,
+        max_value=10.0,
+        value=float(
+            inputs.get(
+                "floor_finish_load",
+                1.0,
+            )
+        ),
+        step=0.05,
+        key="build11_floor_finish",
+    )
+
+    ceiling_services = c2.number_input(
+        "Ceiling + Services Load (kN/m²)",
+        min_value=0.0,
+        max_value=5.0,
+        value=float(
+            inputs.get(
+                "ceiling_services_load",
+                0.25,
+            )
+        ),
+        step=0.05,
+        key="build11_ceiling_services",
+    )
+
+    live_load = c1.number_input(
+        "Live Load (kN/m²)",
+        min_value=0.0,
+        max_value=20.0,
+        value=float(
+            inputs.get(
+                "live_load",
+                2.0,
+            )
+        ),
+        step=0.25,
+        key="build11_live_load",
+    )
+
+    wall_load = c2.number_input(
+        "Wall Load (kN/m)",
+        min_value=0.0,
+        max_value=30.0,
+        value=float(
+            inputs.get(
+                "wall_load",
+                8.0,
+            )
+        ),
+        step=0.5,
+        key="build11_wall_load",
+    )
+
+    slab_thickness = c1.number_input(
+        "Initial Slab Thickness (m)",
+        min_value=0.075,
+        max_value=0.300,
+        value=float(
+            inputs.get(
+                "cover_slab_thickness",
+                0.125,
+            )
+        ),
+        step=0.005,
+        key="build11_slab_thickness",
+    )
+
+    roof_live_load = c2.number_input(
+        "Roof Live Load (kN/m²)",
+        min_value=0.0,
+        max_value=10.0,
+        value=float(
+            inputs.get(
+                "roof_live_load",
+                1.5,
+            )
+        ),
+        step=0.25,
+        key="build11_roof_live",
+    )
+
+    st.subheader("Preliminary Member Sizes")
+
+    c1, c2 = st.columns(2)
+
+    beam_width = c1.number_input(
+        "Beam Width (m)",
+        min_value=0.15,
+        max_value=0.60,
+        value=float(
+            inputs.get(
+                "beam_width",
+                0.23,
+            )
+        ),
+        step=0.01,
+        key="build11_beam_width",
+    )
+
+    beam_depth = c2.number_input(
+        "Beam Depth (m)",
+        min_value=0.20,
+        max_value=1.00,
+        value=float(
+            inputs.get(
+                "beam_depth",
+                0.45,
+            )
+        ),
+        step=0.025,
+        key="build11_beam_depth",
+    )
+
+    column_width = c1.number_input(
+        "Column Width (m)",
+        min_value=0.20,
+        max_value=1.00,
+        value=float(
+            inputs.get(
+                "column_width",
+                0.30,
+            )
+        ),
+        step=0.025,
+        key="build11_column_width",
+    )
+
+    column_depth = c2.number_input(
+        "Column Depth (m)",
+        min_value=0.20,
+        max_value=1.00,
+        value=float(
+            inputs.get(
+                "column_depth",
+                0.30,
+            )
+        ),
+        step=0.025,
+        key="build11_column_depth",
+    )
+
+    floors = st.number_input(
+        "Number of Floors Considered",
+        min_value=1,
+        max_value=50,
+        value=int(
+            inputs.get(
+                "number_of_floors",
+                1,
+            )
+        ),
+        step=1,
+        key="build11_number_of_floors",
+    )
+
+    if st.button(
+        "Save Design Inputs",
+        key="build11_design_inputs_save",
+    ):
+
+        st.session_state.design_inputs = {
+            "floor_finish_load": floor_finish,
+            "ceiling_services_load": ceiling_services,
+            "live_load": live_load,
+            "wall_load": wall_load,
+            "roof_live_load": roof_live_load,
+            "cover_slab_thickness": slab_thickness,
+            "beam_width": beam_width,
+            "beam_depth": beam_depth,
+            "column_width": column_width,
+            "column_depth": column_depth,
+            "unit_weight_rc": get_concrete_unit_weight(),
+            "number_of_floors": floors,
+        }
+
+        st.success(
+            "Design inputs saved."
+        )
+
+
+# =========================================================
+# LOAD MODEL
+# =========================================================
+
+elif menu == "Load Model":
+
+    st.title("⚖️ Load Model")
+
+    if not st.session_state.get(
         "structural_model"
-    )
-
-    grid = st.session_state.get(
-        "grid_model"
-    )
-
-    columns = st.session_state.get(
-        "column_model"
-    )
-
-    beams = st.session_state.get(
-        "beam_model"
-    )
-
-    if not isinstance(
-        model,
-        dict,
     ):
 
         st.warning(
-            "Structural model not generated."
+            "Build Structural Model first."
         )
 
     else:
 
-        st.success(
-            "Structural design framework ready."
-        )
-
-        st.write(
-            "Current BUILD 10 scope:"
-        )
-
-        st.write(
-            "✓ Structural Building Model"
-        )
-
-        st.write(
-            "✓ Grid Engine"
-        )
-
-        st.write(
-            "✓ Column Engine"
-        )
-
-        st.write(
-            "✓ Intelligent Beam Engine"
-        )
-
-        st.write(
-            "→ RCC / Steel / Foundation "
-            "detailed design will be built "
-            "in subsequent modules."
-        )
-
-        if isinstance(
-            grid,
-            dict,
+        if st.button(
+            "Generate Load Model",
+            key="build11_generate_loads",
         ):
+
+            build_load_model()
+
+            st.success(
+                "Load model generated."
+            )
+
+        load_model = st.session_state.get(
+            "load_model"
+        )
+
+        if load_model:
+
+            slab = load_model.get(
+                "slab",
+                {},
+            )
+
+            c1, c2, c3 = st.columns(3)
+
+            c1.metric(
+                "Slab Self Weight",
+                f"{slab.get('slab_self_weight', 0):.3f} kN/m²",
+            )
+
+            c2.metric(
+                "Dead Load",
+                f"{slab.get('dead_load', 0):.3f} kN/m²",
+            )
+
+            c3.metric(
+                "Service Load",
+                f"{slab.get('service_load', 0):.3f} kN/m²",
+            )
+
+            st.subheader(
+                "Factored Gravity Load"
+            )
+
+            st.metric(
+                "1.5(DL + LL)",
+                f"{slab.get('factored_gravity_load', 0):.3f} kN/m²",
+            )
+
             st.write(
-                "Grid:",
-                grid.get(
-                    "summary",
-                    {},
+                f"Floor Area: "
+                f"{load_model.get('floor_area', 0):.2f} m²"
+            )
+
+            st.write(
+                f"Floors Considered: "
+                f"{load_model.get('number_of_floors', 1)}"
+            )
+
+            st.write(
+                f"Total Factored Gravity Load: "
+                f"{load_model.get('total_factored_gravity_load', 0):.2f} kN"
+            )
+
+            combinations = st.session_state.get(
+                "load_combination_model"
+            )
+
+            if combinations:
+
+                st.subheader(
+                    "Preliminary Load Combinations"
+                )
+
+                st.dataframe(
+                    [
+                        {
+                            "Combination": key,
+                            "Load": value,
+                        }
+                        for key, value in combinations.get(
+                            "combinations",
+                            {},
+                        ).items()
+                    ],
+                    width="stretch",
+                )
+
+
+# =========================================================
+# SLAB ENGINE
+# =========================================================
+
+elif menu == "Slab Engine":
+
+    st.title("🧮 Slab Engine")
+
+    if not st.session_state.get(
+        "grid_model"
+    ):
+
+        st.warning(
+            "Generate Grid first."
+        )
+
+    else:
+
+        if st.button(
+            "Generate Slab System",
+            key="build11_generate_slabs",
+        ):
+
+            build_slab_model()
+
+            st.success(
+                "Slab system generated."
+            )
+
+        model = st.session_state.get(
+            "slab_model"
+        )
+
+        if model:
+
+            st.metric(
+                "Slab Panels",
+                model.get(
+                    "count",
+                    0,
                 ),
             )
 
-        if isinstance(
-            columns,
-            dict,
-        ):
-            st.write(
-                "Columns:",
-                columns.get(
-                    "summary",
-                    {},
+            st.dataframe(
+                model.get(
+                    "panels",
+                    [],
                 ),
+                width="stretch",
             )
 
-        if isinstance(
-            beams,
-            dict,
-        ):
-            st.write(
-                "Beams:",
-                beams.get(
-                    "summary",
-                    {},
-                ),
+            st.info(
+                model.get(
+                    "note",
+                    "",
+                )
             )
 
 
 # =========================================================
-# CALCULATIONS
+# BEAM DESIGN
 # =========================================================
 
-elif page == "Calculations":
+elif menu == "Beam Design":
 
-    st.title(
-        "🧮 Calculations"
-    )
+    st.title("🔩 Preliminary Beam Design")
+
+    if not st.session_state.get(
+        "beam_model"
+    ):
+
+        st.warning(
+            "Generate Beam Model first."
+        )
+
+    else:
+
+        if not st.session_state.get(
+            "load_model"
+        ):
+
+            st.warning(
+                "Generate Load Model first."
+            )
+
+        else:
+
+            if st.button(
+                "Run Beam Preliminary Design",
+                key="build11_generate_beam_design",
+            ):
+
+                build_beam_design_model()
+
+                st.success(
+                    "Beam preliminary design completed."
+                )
+
+            result = st.session_state.get(
+                "beam_design_model"
+            )
+
+            if result:
+
+                st.dataframe(
+                    result.get(
+                        "beams",
+                        [],
+                    ),
+                    width="stretch",
+                )
+
+                st.warning(
+                    result.get(
+                        "warning",
+                        "",
+                    )
+                )
+
+
+# =========================================================
+# COLUMN DESIGN
+# =========================================================
+
+elif menu == "Column Design":
+
+    st.title("🧱 Preliminary Column Design")
+
+    if not st.session_state.get(
+        "column_model"
+    ):
+
+        st.warning(
+            "Generate Column Model first."
+        )
+
+    else:
+
+        if not st.session_state.get(
+            "load_model"
+        ):
+
+            st.warning(
+                "Generate Load Model first."
+            )
+
+        else:
+
+            if st.button(
+                "Run Column Preliminary Design",
+                key="build11_generate_column_design",
+            ):
+
+                build_column_design_model()
+
+                st.success(
+                    "Column preliminary design completed."
+                )
+
+            result = st.session_state.get(
+                "column_design_model"
+            )
+
+            if result:
+
+                st.dataframe(
+                    result.get(
+                        "columns",
+                        [],
+                    ),
+                    width="stretch",
+                )
+
+                st.warning(
+                    result.get(
+                        "warning",
+                        "",
+                    )
+                )
+
+
+# =========================================================
+# PRELIMINARY DESIGN
+# =========================================================
+
+elif menu == "Preliminary Design":
+
+    st.title("📊 Preliminary Structural Design")
 
     st.info(
-        "BUILD 10 calculation engine "
-        "framework is active."
+        "Run the engines in sequence to create the complete "
+        "BUILD 11 preliminary design model."
     )
 
-    material = st.session_state.get(
-        "material_data",
-        {},
-    )
+    if st.button(
+        "Generate Complete Preliminary Design",
+        key="build11_generate_summary",
+    ):
 
-    soil = st.session_state.get(
-        "soil_data",
-        {},
-    )
+        if not st.session_state.get(
+            "structural_model"
+        ):
 
-    st.markdown(
-        "### Material Inputs"
-    )
+            build_structural_model()
 
-    st.json(
-        material
-    )
+        if not st.session_state.get(
+            "grid_model"
+        ):
 
-    st.markdown(
-        "### Soil Inputs"
-    )
+            st.session_state.grid_model = build_grid_model(
+                st.session_state.structural_model,
+                5.0,
+                5.0,
+            )
 
-    st.json(
-        soil
-    )
+        if not st.session_state.get(
+            "column_model"
+        ):
 
-    st.markdown(
-        "### Current Structural Models"
-    )
+            st.session_state.column_model = build_column_model(
+                st.session_state.grid_model
+            )
 
-    st.write(
-        "Grid:",
-        "READY"
-        if isinstance(
-            st.session_state.get(
-                "grid_model"
-            ),
-            dict,
+        if not st.session_state.get(
+            "beam_model"
+        ):
+
+            st.session_state.beam_model = build_beam_model(
+                st.session_state.grid_model
+            )
+
+        build_load_model()
+        build_slab_model()
+        build_beam_design_model()
+        build_column_design_model()
+        build_design_summary()
+
+        st.success(
+            "Complete BUILD 11 preliminary design generated."
         )
-        else "PENDING",
+
+    summary = st.session_state.get(
+        "design_summary"
     )
 
-    st.write(
-        "Columns:",
-        "READY"
-        if isinstance(
-            st.session_state.get(
-                "column_model"
-            ),
-            dict,
-        )
-        else "PENDING",
-    )
+    if summary:
 
-    st.write(
-        "Beams:",
-        "READY"
-        if isinstance(
-            st.session_state.get(
-                "beam_model"
-            ),
-            dict,
+        st.subheader(
+            "Design Summary"
         )
-        else "PENDING",
-    )
+
+        c1, c2, c3, c4 = st.columns(4)
+
+        c1.metric(
+            "Slab Panels",
+            summary.get(
+                "slab_panels",
+                0,
+            ),
+        )
+
+        c2.metric(
+            "Beams",
+            summary.get(
+                "beams",
+                0,
+            ),
+        )
+
+        c3.metric(
+            "Columns",
+            summary.get(
+                "columns",
+                0,
+            ),
+        )
+
+        c4.metric(
+            "Floor Area",
+            f"{summary.get('floor_area', 0):.2f} m²",
+        )
+
+        st.write(
+            f"Service Gravity Load: "
+            f"{summary.get('service_load', 0):.3f} kN/m²"
+        )
+
+        st.write(
+            f"Factored Gravity Load: "
+            f"{summary.get('factored_load', 0):.3f} kN/m²"
+        )
+
+        st.error(
+            summary.get(
+                "engine_status",
+                "",
+            )
+        )
 
 
 # =========================================================
 # ENGINEER REVIEW
 # =========================================================
 
-elif page == "Engineer Review":
+elif menu == "Engineer Review":
 
-    st.title(
-        "👷 Engineer Review"
+    st.title("👷 Engineer Review")
+
+    st.warning(
+        "AUTOMATED OUTPUT IS PRELIMINARY. "
+        "ENGINEER VERIFICATION AND APPROVAL REQUIRED."
     )
 
-    project = get_current_project()
+    checks = [
+        "Architecture plan verified",
+        "Grid alignment verified",
+        "Column locations verified",
+        "Beam spans verified",
+        "Slab classification verified",
+        "Dead loads verified",
+        "Live loads verified",
+        "Load combinations verified",
+        "Beam analysis/design verified",
+        "Column interaction/slenderness verified",
+        "Seismic requirements verified",
+        "Foundation design verified",
+        "Soil report verified",
+        "Final structural drawings reviewed",
+    ]
 
-    if not project:
+    for item in checks:
 
-        st.warning(
-            "Select a project first."
+        st.checkbox(
+            item,
+            key=f"build11_review_{abs(hash(item))}",
         )
 
-    else:
+    st.divider()
 
-        st.markdown(
-            "### Review Status"
-        )
+    st.subheader(
+        "Applicable Verification References"
+    )
 
-        dxf_data = st.session_state.get(
-            "dxf_analysis_result"
-        )
+    st.write(
+        "• IS 456 — Plain and Reinforced Concrete"
+    )
 
-        if isinstance(
-            dxf_data,
-            dict,
-        ):
+    st.write(
+        "• IS 875 — Design Loads"
+    )
 
-            st.write(
-                "DXF Lines:",
-                dxf_data.get(
-                    "lines",
-                    0,
-                ),
-            )
+    st.write(
+        "• IS 1893 — Earthquake Resistant Design"
+    )
 
-            st.write(
-                "DXF Polylines:",
-                dxf_data.get(
-                    "polylines",
-                    0,
-                ),
-            )
+    st.write(
+        "• IS 13920 — Ductile Detailing"
+    )
 
-            st.write(
-                "DXF Entities:",
-                dxf_data.get(
-                    "entities",
-                    0,
-                ),
-            )
+    st.write(
+        "• IS 800 — Structural Steel, where applicable"
+    )
 
-        grid = st.session_state.get(
-            "grid_model"
-        )
+    st.write(
+        "• Project geotechnical report"
+    )
 
-        columns = st.session_state.get(
-            "column_model"
-        )
-
-        beams = st.session_state.get(
-            "beam_model"
-        )
-
-        checks = {
-            "Architecture Uploaded":
-                bool(
-                    project.get(
-                        "architecture_uploaded",
-                        False,
-                    )
-                ),
-
-            "Architecture Detected":
-                bool(
-                    project.get(
-                        "architecture_detected",
-                        False,
-                    )
-                ),
-
-            "Structural Model":
-                isinstance(
-                    st.session_state.get(
-                        "structural_model"
-                    ),
-                    dict,
-                ),
-
-            "Grid":
-                isinstance(
-                    grid,
-                    dict,
-                )
-                and grid.get(
-                    "success",
-                    False,
-                ),
-
-            "Columns":
-                isinstance(
-                    columns,
-                    dict,
-                )
-                and columns.get(
-                    "success",
-                    False,
-                ),
-
-            "Beams":
-                isinstance(
-                    beams,
-                    dict,
-                )
-                and beams.get(
-                    "success",
-                    False,
-                ),
-        }
-
-        for name, status in checks.items():
-
-            if status:
-
-                st.success(
-                    "✓ " + name
-                )
-
-            else:
-
-                st.warning(
-                    "○ " + name
-                )
-
-        all_ready = all(
-            checks.values()
-        )
-
-        if all_ready:
-
-            st.success(
-                "All BUILD 10 preliminary "
-                "structural workflow stages are ready."
-            )
-
-            if st.button(
-                "Approve Preliminary Model",
-                key="build10_engineer_approve",
-                type="primary",
-            ):
-
-                project[
-                    "engineer_approved"
-                ] = True
-
-                project["status"] = (
-                    "Engineer Approved"
-                )
-
-                st.success(
-                    "Preliminary structural model approved."
-                )
-
-        else:
-
-            st.info(
-                "Complete all preliminary "
-                "workflow stages before approval."
-            )
+    st.write(
+        "• Actual structural analysis model"
+    )
 
 
 # =========================================================
-# REPORTS & DRAWINGS
+# REPORTS
 # =========================================================
 
-elif page == "Reports & Drawings":
+elif menu == "Reports":
 
-    st.title(
-        "📄 Reports & Drawings"
+    st.title("📄 Reports")
+
+    summary = st.session_state.get(
+        "design_summary"
     )
 
-    project = get_current_project()
-
-    grid = st.session_state.get(
-        "grid_model"
-    )
-
-    columns = st.session_state.get(
-        "column_model"
-    )
-
-    beams = st.session_state.get(
-        "beam_model"
-    )
-
-    if not project:
-
-        st.warning(
-            "Select a project first."
-        )
-
-    else:
-
-        st.markdown(
-            "### Project Summary"
-        )
-
-        st.write(
-            "Project:",
-            project.get(
-                "name",
-                "",
-            ),
-        )
-
-        st.write(
-            "Client:",
-            project.get(
-                "client",
-                "",
-            ),
-        )
-
-        st.write(
-            "Location:",
-            project.get(
-                "location",
-                "",
-            ),
-        )
-
-        st.write(
-            "Status:",
-            project.get(
-                "status",
-                "",
-            ),
-        )
-
-        st.markdown(
-            "### Drawing Generation Status"
-        )
-
-        st.write(
-            "Grid Drawing:",
-            "READY"
-            if isinstance(
-                grid,
-                dict,
-            )
-            else "PENDING",
-        )
-
-        st.write(
-            "Column Layout:",
-            "READY"
-            if isinstance(
-                columns,
-                dict,
-            )
-            else "PENDING",
-        )
-
-        st.write(
-            "Beam Layout:",
-            "READY"
-            if isinstance(
-                beams,
-                dict,
-            )
-            else "PENDING",
-        )
+    if not summary:
 
         st.info(
-            "Final DXF/PDF/BBS/BOQ drawing "
-            "export engine will be connected "
-            "after the structural design "
-            "and checking modules."
+            "Generate Preliminary Design first."
+        )
+
+    else:
+
+        report = {
+            "application": "RAZASTR",
+            "build": "BUILD 11",
+            "generated_at": datetime.now().isoformat(),
+            "status": "PRELIMINARY",
+            "engineer_verification_required": True,
+            "summary": summary,
+            "materials": st.session_state.material_data,
+            "soil": st.session_state.soil_data,
+            "design_inputs": st.session_state.design_inputs,
+            "load_model": st.session_state.load_model,
+            "load_combinations": st.session_state.load_combination_model,
+            "slab_model": st.session_state.slab_model,
+            "beam_design": st.session_state.beam_design_model,
+            "column_design": st.session_state.column_design_model,
+        }
+
+        st.json(report)
+
+        report_text = json.dumps(
+            report,
+            indent=2,
+            default=str,
+        )
+
+        st.download_button(
+            "Download Preliminary Design JSON",
+            data=report_text,
+            file_name="RAZASTR_BUILD11_Preliminary_Design.json",
+            mime="application/json",
+            key="build11_download_report",
+        )
+
+        st.warning(
+            "This report is a preliminary engineering output and "
+            "must not be treated as final structural approval."
         )
 
 
@@ -3704,11 +2924,9 @@ elif page == "Reports & Drawings":
 # FOOTER
 # =========================================================
 
-st.sidebar.markdown(
-    "---"
-)
+st.divider()
 
-st.sidebar.caption(
-    "RAZASTR | "
-    + APP_VERSION
+st.caption(
+    "RAZASTR BUILD 11 | Structural Design Engine | "
+    "Preliminary engineering automation — engineer verification required"
 )

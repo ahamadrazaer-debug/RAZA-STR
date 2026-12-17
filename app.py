@@ -1,7 +1,9 @@
 import streamlit as st
+from datetime import datetime
+
 
 # ============================================================
-# RAZASTR - BUILD 1
+# RAZASTR - BUILD 2
 # Structural Engineering Automation Platform
 # ============================================================
 
@@ -12,46 +14,100 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
-# ------------------------------------------------------------
+
+# ============================================================
 # SESSION STATE
-# ------------------------------------------------------------
+# ============================================================
 
-if "project_created" not in st.session_state:
-    st.session_state.project_created = False
+if "projects" not in st.session_state:
+    st.session_state.projects = []
 
-if "project_name" not in st.session_state:
-    st.session_state.project_name = ""
+if "current_project" not in st.session_state:
+    st.session_state.current_project = None
 
-if "client_name" not in st.session_state:
-    st.session_state.client_name = ""
 
-if "location" not in st.session_state:
-    st.session_state.location = ""
+# ============================================================
+# HELPER FUNCTIONS
+# ============================================================
 
-# ------------------------------------------------------------
+def get_current_project():
+    """Return the currently selected project."""
+    project_id = st.session_state.current_project
+
+    if project_id is None:
+        return None
+
+    for project in st.session_state.projects:
+        if project["id"] == project_id:
+            return project
+
+    return None
+
+
+def create_project(
+    name,
+    client,
+    location,
+    building_type,
+    floors,
+    floor_height,
+):
+    """Create and store a new project."""
+
+    project_id = (
+        datetime.now().strftime("%Y%m%d%H%M%S")
+    )
+
+    project = {
+        "id": project_id,
+        "name": name,
+        "client": client,
+        "location": location,
+        "building_type": building_type,
+        "floors": floors,
+        "floor_height": floor_height,
+        "status": "Created",
+        "architecture_uploaded": False,
+        "created_at": datetime.now().strftime(
+            "%d-%m-%Y %H:%M"
+        ),
+    }
+
+    st.session_state.projects.append(project)
+    st.session_state.current_project = project_id
+
+
+# ============================================================
 # HEADER
-# ------------------------------------------------------------
+# ============================================================
 
 st.title("🏗️ RAZASTR")
-st.subheader("Structural Engineering Automation Platform")
+
+st.subheader(
+    "Structural Engineering Automation Platform"
+)
 
 st.caption(
-    "Architecture Plan → Structural Design → Engineering Checks → "
-    "Engineer Approval → Final Drawings"
+    "Architecture Plan → Structural Design → "
+    "Engineering Checks → Engineer Approval → "
+    "Final Drawings"
 )
 
 st.divider()
 
-# ------------------------------------------------------------
+
+# ============================================================
 # SIDEBAR
-# ------------------------------------------------------------
+# ============================================================
 
-st.sidebar.title("RAZASTR")
+st.sidebar.title("🏗️ RAZASTR")
 
-st.sidebar.markdown("### Navigation")
+st.sidebar.caption("Structural Engineering Platform")
+
+st.sidebar.divider()
 
 page = st.sidebar.radio(
-    "Go to",
+    "Navigation",
     [
         "Dashboard",
         "New Project",
@@ -66,10 +122,27 @@ page = st.sidebar.radio(
 
 st.sidebar.divider()
 
-st.sidebar.info(
-    "BUILD 1\n\n"
-    "Foundation of the RAZASTR structural engineering platform."
+current_project = get_current_project()
+
+if current_project:
+
+    st.sidebar.success(
+        f"Current Project\n\n"
+        f"{current_project['name']}"
+    )
+
+else:
+
+    st.sidebar.info(
+        "No project selected."
+    )
+
+st.sidebar.divider()
+
+st.sidebar.caption(
+    "RAZASTR BUILD 2"
 )
+
 
 # ============================================================
 # DASHBOARD
@@ -77,31 +150,15 @@ st.sidebar.info(
 
 if page == "Dashboard":
 
-    st.header("Dashboard")
+    st.header("📊 Dashboard")
 
     st.markdown(
         """
-        ### Welcome to RAZASTR 👷‍♂️
+        ## Welcome to RAZASTR 👷‍♂️
 
-        RAZASTR is being developed to automate the structural
-        engineering workflow from an architectural plan to final
-        structural documentation.
-
-        **Master Workflow**
-
-        Architecture Plan  
-        ↓  
-        Plan Understanding  
-        ↓  
-        Grid + Column + Beam + Slab + Stair + Foundation  
-        ↓  
-        Structural Calculations  
-        ↓  
-        Engineering Checks  
-        ↓  
-        Engineer Approval  
-        ↓  
-        Structural Drawings + BBS + BOQ + PDF + DXF
+        RAZASTR is being developed to automate the
+        structural engineering workflow from an
+        architectural plan to final structural documents.
         """
     )
 
@@ -110,20 +167,89 @@ if page == "Dashboard":
     col1, col2, col3, col4 = st.columns(4)
 
     with col1:
-        st.metric("Projects", "0")
+        st.metric(
+            "Total Projects",
+            len(st.session_state.projects),
+        )
 
     with col2:
-        st.metric("Architecture Plans", "0")
+        architecture_count = sum(
+            1
+            for project in st.session_state.projects
+            if project["architecture_uploaded"]
+        )
+
+        st.metric(
+            "Architecture Plans",
+            architecture_count,
+        )
 
     with col3:
-        st.metric("Structural Designs", "0")
+        st.metric(
+            "Structural Designs",
+            0,
+        )
 
     with col4:
-        st.metric("Approved Designs", "0")
+        st.metric(
+            "Approved Designs",
+            0,
+        )
 
     st.divider()
 
-    st.success("RAZASTR BUILD 1 is running successfully.")
+    if current_project:
+
+        st.subheader("Current Project")
+
+        col1, col2 = st.columns(2)
+
+        with col1:
+
+            st.write(
+                f"**Project:** "
+                f"{current_project['name']}"
+            )
+
+            st.write(
+                f"**Client:** "
+                f"{current_project['client'] or 'Not specified'}"
+            )
+
+            st.write(
+                f"**Location:** "
+                f"{current_project['location'] or 'Not specified'}"
+            )
+
+        with col2:
+
+            st.write(
+                f"**Building Type:** "
+                f"{current_project['building_type']}"
+            )
+
+            st.write(
+                f"**Floors:** "
+                f"{current_project['floors']}"
+            )
+
+            st.write(
+                f"**Floor Height:** "
+                f"{current_project['floor_height']} m"
+            )
+
+        st.success(
+            f"Project Status: "
+            f"{current_project['status']}"
+        )
+
+    else:
+
+        st.info(
+            "No project selected. "
+            "Create a project from 'New Project'."
+        )
+
 
 # ============================================================
 # NEW PROJECT
@@ -131,17 +257,19 @@ if page == "Dashboard":
 
 elif page == "New Project":
 
-    st.header("➕ New Project")
+    st.header("➕ Create New Project")
 
     st.write(
-        "Create a new structural engineering project."
+        "Enter the basic information of the building project."
     )
 
     with st.form("new_project_form"):
 
         project_name = st.text_input(
-            "Project Name",
-            placeholder="Example: Residential Building - Varanasi",
+            "Project Name *",
+            placeholder=(
+                "Example: G+2 Residential Building"
+            ),
         )
 
         client_name = st.text_input(
@@ -151,7 +279,9 @@ elif page == "New Project":
 
         location = st.text_input(
             "Project Location",
-            placeholder="Example: Varanasi, Uttar Pradesh",
+            placeholder=(
+                "Example: Varanasi, Uttar Pradesh"
+            ),
         )
 
         building_type = st.selectbox(
@@ -183,30 +313,36 @@ elif page == "New Project":
         )
 
         submitted = st.form_submit_button(
-            "Create Project"
+            "🏗️ Create Project"
         )
 
     if submitted:
 
         if not project_name.strip():
-            st.error("Please enter a Project Name.")
+
+            st.error(
+                "Please enter a Project Name."
+            )
 
         else:
 
-            st.session_state.project_created = True
-            st.session_state.project_name = project_name
-            st.session_state.client_name = client_name
-            st.session_state.location = location
+            create_project(
+                project_name.strip(),
+                client_name.strip(),
+                location.strip(),
+                building_type,
+                int(number_of_floors),
+                float(floor_height),
+            )
 
             st.success(
-                f"Project '{project_name}' created successfully."
+                "Project created successfully!"
             )
 
             st.info(
-                f"Building Type: {building_type} | "
-                f"Floors: {number_of_floors} | "
-                f"Floor Height: {floor_height} m"
+                "The new project is now the active project."
             )
+
 
 # ============================================================
 # PROJECTS
@@ -214,28 +350,88 @@ elif page == "New Project":
 
 elif page == "Projects":
 
-    st.header("📁 Projects")
+    st.header("📁 Project Manager")
 
-    if st.session_state.project_created:
+    if not st.session_state.projects:
 
-        st.success("Current Project")
-
-        st.markdown(
-            f"""
-            **Project:** {st.session_state.project_name}
-
-            **Client:** {st.session_state.client_name or "Not specified"}
-
-            **Location:** {st.session_state.location or "Not specified"}
-            """
+        st.info(
+            "No projects found. "
+            "Create your first project from "
+            "'New Project'."
         )
 
     else:
 
-        st.info(
-            "No project has been created yet. "
-            "Go to 'New Project' to create one."
+        st.subheader(
+            f"Total Projects: "
+            f"{len(st.session_state.projects)}"
         )
+
+        for index, project in enumerate(
+            st.session_state.projects
+        ):
+
+            with st.container(border=True):
+
+                col1, col2, col3 = st.columns(
+                    [4, 2, 2]
+                )
+
+                with col1:
+
+                    st.markdown(
+                        f"### {project['name']}"
+                    )
+
+                    st.write(
+                        f"Client: "
+                        f"{project['client'] or 'Not specified'}"
+                    )
+
+                    st.write(
+                        f"Location: "
+                        f"{project['location'] or 'Not specified'}"
+                    )
+
+                with col2:
+
+                    st.write(
+                        f"**Type**\n"
+                        f"{project['building_type']}"
+                    )
+
+                    st.write(
+                        f"**Floors**\n"
+                        f"{project['floors']}"
+                    )
+
+                with col3:
+
+                    st.write(
+                        f"**Status**\n"
+                        f"{project['status']}"
+                    )
+
+                    if (
+                        st.session_state.current_project
+                        == project["id"]
+                    ):
+
+                        st.success("ACTIVE")
+
+                    else:
+
+                        if st.button(
+                            "Open Project",
+                            key=f"open_{project['id']}",
+                        ):
+
+                            st.session_state.current_project = (
+                                project["id"]
+                            )
+
+                            st.rerun()
+
 
 # ============================================================
 # ARCHITECTURE PLAN
@@ -245,37 +441,57 @@ elif page == "Architecture Plan":
 
     st.header("📐 Architecture Plan")
 
-    st.info(
-        "Architecture plan upload and automatic plan understanding "
-        "will be activated in a future build."
-    )
+    if not current_project:
 
-    st.markdown(
-        """
-        ### Planned Inputs
+        st.warning(
+            "Please create or select a project first."
+        )
 
-        - PDF
-        - Image
-        - DXF
-        - CAD drawing
+    else:
 
-        ### Planned Analysis
+        st.success(
+            f"Active Project: "
+            f"{current_project['name']}"
+        )
 
-        - Walls
-        - Rooms
-        - Doors
-        - Windows
-        - Staircase
-        - Lift/Core
-        - Dimensions
-        - Openings
-        - Building perimeter
-        """
-    )
+        st.divider()
 
-    st.warning(
-        "BUILD 1: Architecture processing is not active yet."
-    )
+        st.subheader(
+            "Architecture Plan Module"
+        )
+
+        st.info(
+            "Architecture plan upload will be activated "
+            "in the upcoming build."
+        )
+
+        st.markdown(
+            """
+            ### Planned Inputs
+
+            - PDF
+            - Image
+            - DXF
+            - CAD drawing
+
+            ### Planned Plan Understanding
+
+            - Walls
+            - Rooms
+            - Doors
+            - Windows
+            - Staircase
+            - Lift/Core
+            - Dimensions
+            - Openings
+            - Building perimeter
+            """
+        )
+
+        st.warning(
+            "BUILD 2: Plan processing is not active yet."
+        )
+
 
 # ============================================================
 # STRUCTURAL DESIGN
@@ -285,21 +501,41 @@ elif page == "Structural Design":
 
     st.header("🏗️ Structural Design")
 
-    st.info(
-        "Structural design modules will be added progressively."
-    )
+    if not current_project:
 
-    modules = [
-        "Grid Generation",
-        "Column Layout",
-        "Beam Layout",
-        "Slab Design",
-        "Stair Design",
-        "Foundation Design",
-    ]
+        st.warning(
+            "Please create or select a project first."
+        )
 
-    for module in modules:
-        st.checkbox(module, value=False, disabled=True)
+    else:
+
+        st.success(
+            f"Active Project: "
+            f"{current_project['name']}"
+        )
+
+        st.info(
+            "Structural design engines will be added "
+            "progressively."
+        )
+
+        modules = [
+            "Grid Generation",
+            "Column Layout",
+            "Beam Layout",
+            "Slab Design",
+            "Stair Design",
+            "Foundation Design",
+        ]
+
+        for module in modules:
+
+            st.checkbox(
+                module,
+                value=False,
+                disabled=True,
+            )
+
 
 # ============================================================
 # CALCULATIONS
@@ -307,25 +543,46 @@ elif page == "Structural Design":
 
 elif page == "Calculations":
 
-    st.header("🧮 Calculations")
+    st.header("🧮 Structural Calculations")
 
-    st.info(
-        "Structural calculation engine will be developed "
-        "in future builds."
-    )
+    if not current_project:
 
-    calculation_modules = [
-        "Load Calculation",
-        "Load Combinations",
-        "Structural Analysis",
-        "RCC Design",
-        "Foundation Checks",
-        "Serviceability Checks",
-        "Seismic / Wind Checks",
-    ]
+        st.warning(
+            "Please create or select a project first."
+        )
 
-    for module in calculation_modules:
-        st.checkbox(module, value=False, disabled=True)
+    else:
+
+        st.success(
+            f"Active Project: "
+            f"{current_project['name']}"
+        )
+
+        st.info(
+            "Calculation engine will be developed "
+            "in future builds."
+        )
+
+        calculation_modules = [
+            "Dead Load",
+            "Live Load",
+            "Wall Load",
+            "Load Combinations",
+            "Structural Analysis",
+            "RCC Design",
+            "Foundation Checks",
+            "Serviceability Checks",
+            "Seismic / Wind Checks",
+        ]
+
+        for module in calculation_modules:
+
+            st.checkbox(
+                module,
+                value=False,
+                disabled=True,
+            )
+
 
 # ============================================================
 # ENGINEER REVIEW
@@ -335,28 +592,42 @@ elif page == "Engineer Review":
 
     st.header("👨‍🔧 Engineer Review")
 
-    st.info(
-        "Engineer review and approval workflow will be activated "
-        "after the structural design engine is developed."
-    )
+    if not current_project:
 
-    col1, col2, col3 = st.columns(3)
+        st.warning(
+            "Please create or select a project first."
+        )
 
-    with col1:
-        st.metric("PASS", "0")
+    else:
 
-    with col2:
-        st.metric("WARNING", "0")
+        st.success(
+            f"Active Project: "
+            f"{current_project['name']}"
+        )
 
-    with col3:
-        st.metric("FAIL", "0")
+        col1, col2, col3 = st.columns(3)
 
-    st.divider()
+        with col1:
+            st.metric("PASS", "0")
 
-    st.button(
-        "Approve Structural Design",
-        disabled=True,
-    )
+        with col2:
+            st.metric("WARNING", "0")
+
+        with col3:
+            st.metric("FAIL", "0")
+
+        st.divider()
+
+        st.info(
+            "Engineer approval workflow will be activated "
+            "after structural calculations are available."
+        )
+
+        st.button(
+            "✅ Approve Structural Design",
+            disabled=True,
+        )
+
 
 # ============================================================
 # REPORTS & DRAWINGS
@@ -366,24 +637,48 @@ elif page == "Reports & Drawings":
 
     st.header("📄 Reports & Drawings")
 
-    st.info(
-        "Final structural drawings, BBS, BOQ, PDF and DXF "
-        "generation will be added in later builds."
-    )
+    if not current_project:
 
-    outputs = [
-        "Structural GA Drawing",
-        "Reinforcement Drawing",
-        "BBS",
-        "BOQ",
-        "Calculation Report",
-        "PDF",
-        "DXF",
-        "DWG",
-    ]
+        st.warning(
+            "Please create or select a project first."
+        )
 
-    for output in outputs:
-        st.checkbox(output, value=False, disabled=True)
+    else:
+
+        st.success(
+            f"Active Project: "
+            f"{current_project['name']}"
+        )
+
+        st.info(
+            "Drawing and report generation will be "
+            "activated in future builds."
+        )
+
+        outputs = [
+            "Structural GA Drawing",
+            "Column Layout",
+            "Beam Layout",
+            "Slab Layout",
+            "Staircase Drawing",
+            "Foundation Layout",
+            "Reinforcement Drawing",
+            "BBS",
+            "BOQ",
+            "Calculation Report",
+            "PDF",
+            "DXF",
+            "DWG",
+        ]
+
+        for output in outputs:
+
+            st.checkbox(
+                output,
+                value=False,
+                disabled=True,
+            )
+
 
 # ============================================================
 # FOOTER
@@ -392,5 +687,6 @@ elif page == "Reports & Drawings":
 st.divider()
 
 st.caption(
-    "RAZASTR • Structural Engineering Automation Platform • BUILD 1"
+    "RAZASTR • BUILD 2 • "
+    "Structural Engineering Automation Platform"
 )

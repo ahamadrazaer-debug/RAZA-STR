@@ -3,8 +3,8 @@ from datetime import datetime
 
 
 # ============================================================
-# RAZASTR - BUILD 3
-# Material + Soil/Foundation Database
+# RAZASTR - BUILD 4
+# Architecture Plan Upload Engine
 # ============================================================
 
 st.set_page_config(
@@ -30,6 +30,9 @@ if "material_data" not in st.session_state:
 
 if "soil_data" not in st.session_state:
     st.session_state.soil_data = {}
+
+if "architecture_files" not in st.session_state:
+    st.session_state.architecture_files = {}
 
 
 # ============================================================
@@ -92,7 +95,7 @@ def save_material_data(
     cement_type,
     density,
 ):
-    """Save material information for the active project."""
+    """Save material information."""
 
     st.session_state.material_data[project_id] = {
         "concrete_grade": concrete_grade,
@@ -197,7 +200,7 @@ else:
 st.sidebar.divider()
 
 st.sidebar.caption(
-    "RAZASTR BUILD 3"
+    "RAZASTR BUILD 4"
 )
 
 
@@ -508,14 +511,10 @@ elif page == "Material Database":
             + current_project["name"]
         )
 
-        st.divider()
-
         existing = st.session_state.material_data.get(
             project_id,
             {},
         )
-
-        st.subheader("Concrete")
 
         concrete_grades = [
             "M20",
@@ -540,10 +539,6 @@ elif page == "Material Database":
             ),
         )
 
-        st.divider()
-
-        st.subheader("Reinforcement Steel")
-
         rebar_grades = [
             "Fe415",
             "Fe500",
@@ -565,10 +560,6 @@ elif page == "Material Database":
             ),
         )
 
-        st.divider()
-
-        st.subheader("Structural Steel")
-
         steel_grades = [
             "E250",
             "E350",
@@ -589,10 +580,6 @@ elif page == "Material Database":
             ),
         )
 
-        st.divider()
-
-        st.subheader("Cement")
-
         cement_types = [
             "OPC",
             "PPC",
@@ -612,10 +599,6 @@ elif page == "Material Database":
                 cement_default
             ),
         )
-
-        st.divider()
-
-        st.subheader("Unit Weight")
 
         density = st.number_input(
             "Concrete Unit Weight (kN/m³)",
@@ -651,11 +634,13 @@ elif page == "Material Database":
 
             st.divider()
 
-            st.subheader("Saved Material Profile")
-
             data = st.session_state.material_data[
                 project_id
             ]
+
+            st.subheader(
+                "Saved Material Profile"
+            )
 
             col1, col2 = st.columns(2)
 
@@ -693,12 +678,6 @@ elif page == "Material Database":
                     + data["updated_at"]
                 )
 
-        st.warning(
-            "These values are project inputs only. "
-            "Design calculations will be implemented "
-            "in later builds."
-        )
-
 
 # ============================================================
 # SOIL & FOUNDATION
@@ -727,10 +706,6 @@ elif page == "Soil & Foundation":
             project_id,
             {},
         )
-
-        st.divider()
-
-        st.subheader("Soil Information")
 
         soil_types = [
             "Rock",
@@ -808,10 +783,6 @@ elif page == "Soil & Foundation":
             step=5.0,
         )
 
-        st.divider()
-
-        st.subheader("Foundation System")
-
         foundation_types = [
             "Isolated Footing",
             "Combined Footing",
@@ -856,13 +827,13 @@ elif page == "Soil & Foundation":
 
             st.divider()
 
-            st.subheader(
-                "Saved Soil & Foundation Profile"
-            )
-
             data = st.session_state.soil_data[
                 project_id
             ]
+
+            st.subheader(
+                "Saved Soil & Foundation Profile"
+            )
 
             col1, col2 = st.columns(2)
 
@@ -900,13 +871,6 @@ elif page == "Soil & Foundation":
                     + data["foundation_type"]
                 )
 
-        st.warning(
-            "SBC and soil parameters must come from "
-            "appropriate geotechnical/site investigation "
-            "data for real structural design. "
-            "Default values are placeholders only."
-        )
-
 
 # ============================================================
 # ARCHITECTURE PLAN
@@ -924,43 +888,178 @@ elif page == "Architecture Plan":
 
     else:
 
+        project_id = current_project["id"]
+
         st.success(
             "Active Project: "
             + current_project["name"]
         )
 
-        st.info(
-            "Architecture plan upload and automatic "
-            "plan understanding will be activated "
-            "in the upcoming builds."
+        st.divider()
+
+        st.subheader(
+            "1. Upload Architecture Plan"
         )
 
-        st.markdown(
-            """
-            ### Planned Inputs
-
-            - PDF
-            - Image
-            - DXF
-            - CAD drawing
-
-            ### Planned Analysis
-
-            - Walls
-            - Rooms
-            - Doors
-            - Windows
-            - Staircase
-            - Lift/Core
-            - Dimensions
-            - Openings
-            - Building perimeter
-            """
+        st.write(
+            "Upload the architectural drawing for this project."
         )
 
-        st.warning(
-            "BUILD 3: Architecture processing is not active yet."
+        uploaded_file = st.file_uploader(
+            "Choose Architecture Plan",
+            type=[
+                "pdf",
+                "png",
+                "jpg",
+                "jpeg",
+                "dxf",
+            ],
+            accept_multiple_files=False,
         )
+
+        if uploaded_file is not None:
+
+            file_name = uploaded_file.name
+            file_size = uploaded_file.size
+
+            st.session_state.architecture_files[
+                project_id
+            ] = {
+                "name": file_name,
+                "size": file_size,
+                "type": uploaded_file.type,
+                "uploaded_at": datetime.now().strftime(
+                    "%d-%m-%Y %H:%M"
+                ),
+            }
+
+            current_project["architecture_uploaded"] = True
+            current_project["status"] = (
+                "Architecture Plan Uploaded"
+            )
+
+            st.success(
+                "Architecture plan uploaded successfully."
+            )
+
+            st.divider()
+
+            st.subheader(
+                "Uploaded File Information"
+            )
+
+            col1, col2, col3 = st.columns(3)
+
+            with col1:
+
+                st.write(
+                    f"**File:** {file_name}"
+                )
+
+            with col2:
+
+                st.write(
+                    f"**Size:** "
+                    f"{file_size / 1024:.1f} KB"
+                )
+
+            with col3:
+
+                st.write(
+                    f"**Type:** "
+                    f"{uploaded_file.type or 'Unknown'}"
+                )
+
+            st.divider()
+
+            # ------------------------------------------------
+            # IMAGE PREVIEW
+            # ------------------------------------------------
+
+            file_extension = (
+                file_name.lower().split(".")[-1]
+            )
+
+            if file_extension in [
+                "png",
+                "jpg",
+                "jpeg",
+            ]:
+
+                st.subheader(
+                    "Architecture Plan Preview"
+                )
+
+                st.image(
+                    uploaded_file,
+                    caption=file_name,
+                    use_container_width=True,
+                )
+
+            elif file_extension == "pdf":
+
+                st.info(
+                    "PDF uploaded successfully. "
+                    "PDF visual extraction will be added "
+                    "in the plan-analysis engine."
+                )
+
+            elif file_extension == "dxf":
+
+                st.info(
+                    "DXF uploaded successfully. "
+                    "CAD entity extraction will be added "
+                    "in the DXF analysis engine."
+                )
+
+            st.divider()
+
+            st.subheader(
+                "2. Plan Analysis Status"
+            )
+
+            st.info(
+                "UPLOAD COMPLETE"
+            )
+
+            st.warning(
+                "Automatic architecture understanding is "
+                "not active yet. The next development stage "
+                "will extract walls, rooms, dimensions, "
+                "doors, windows, stairs and other plan elements."
+            )
+
+        else:
+
+            st.info(
+                "No architecture plan uploaded yet."
+            )
+
+        st.divider()
+
+        st.subheader(
+            "Supported Architecture Inputs"
+        )
+
+        col1, col2, col3, col4 = st.columns(4)
+
+        with col1:
+            st.markdown("### 📄 PDF")
+            st.caption("Architectural PDF drawings")
+
+        with col2:
+            st.markdown("### 🖼️ IMAGE")
+            st.caption("PNG / JPG / JPEG")
+
+        with col3:
+            st.markdown("### 📐 DXF")
+            st.caption("CAD exchange drawing")
+
+        with col4:
+            st.markdown("### 🧠 AI")
+            st.caption(
+                "Plan understanding — upcoming"
+            )
 
 
 # ============================================================
@@ -984,11 +1083,6 @@ elif page == "Structural Design":
             + current_project["name"]
         )
 
-        st.info(
-            "Structural design engines will be added "
-            "progressively."
-        )
-
         modules = [
             "Grid Generation",
             "Column Layout",
@@ -1005,6 +1099,11 @@ elif page == "Structural Design":
                 value=False,
                 disabled=True,
             )
+
+        st.info(
+            "Structural proposal engines will be "
+            "activated after architecture plan analysis."
+        )
 
 
 # ============================================================
@@ -1028,11 +1127,6 @@ elif page == "Calculations":
             + current_project["name"]
         )
 
-        st.info(
-            "Calculation engine will be developed "
-            "in future builds."
-        )
-
         calculation_modules = [
             "Dead Load",
             "Live Load",
@@ -1052,6 +1146,11 @@ elif page == "Calculations":
                 value=False,
                 disabled=True,
             )
+
+        st.info(
+            "Calculation engine will be developed "
+            "after the structural model is generated."
+        )
 
 
 # ============================================================
@@ -1089,8 +1188,8 @@ elif page == "Engineer Review":
         st.divider()
 
         st.info(
-            "Engineer review and approval will be activated "
-            "after structural design and calculation modules "
+            "Engineer approval will be activated "
+            "after design and calculation modules "
             "are available."
         )
 
@@ -1121,12 +1220,6 @@ elif page == "Reports & Drawings":
             + current_project["name"]
         )
 
-        st.info(
-            "Final structural drawings, BBS, BOQ, "
-            "PDF and DXF generation will be added "
-            "in later builds."
-        )
-
         outputs = [
             "Structural GA Drawing",
             "Column Layout",
@@ -1151,6 +1244,11 @@ elif page == "Reports & Drawings":
                 disabled=True,
             )
 
+        st.info(
+            "Drawing and report generation will be "
+            "activated in later builds."
+        )
+
 
 # ============================================================
 # FOOTER
@@ -1159,6 +1257,6 @@ elif page == "Reports & Drawings":
 st.divider()
 
 st.caption(
-    "RAZASTR • BUILD 3 • "
-    "Material + Soil/Foundation Database"
+    "RAZASTR • BUILD 4 • "
+    "Architecture Plan Upload Engine"
 )

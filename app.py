@@ -37,8 +37,8 @@ if "architecture_files" not in st.session_state:
 if "dxf_analysis" not in st.session_state:
     st.session_state.dxf_analysis = None
 
-if "architecture_detection" not in st.session_state:
-    st.session_state.architecture_detection = None
+if "architecture_detection_upload" not in st.session_state:
+    st.session_state.architecture_detection_upload = None
 
 if "structural_model" not in st.session_state:
     st.session_state.structural_model = None

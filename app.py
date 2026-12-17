@@ -5,8 +5,8 @@ import os
 import math
 
 # =========================================================
-# RAZASTR - BUILD 9
-# INTELLIGENT COLUMN ENGINE
+# RAZASTR - BUILD 10
+# INTELLIGENT BEAM ENGINE
 # =========================================================
 
 st.set_page_config(
@@ -14,7 +14,6 @@ st.set_page_config(
     page_icon="🏗️",
     layout="wide",
 )
-
 
 # =========================================================
 # SESSION STATE
@@ -63,6 +62,9 @@ if "grid_model" not in st.session_state:
 if "column_model" not in st.session_state:
     st.session_state.column_model = None
 
+if "beam_model" not in st.session_state:
+    st.session_state.beam_model = None
+
 
 # =========================================================
 # PROJECT HELPERS
@@ -83,11 +85,9 @@ def get_current_project():
         if not isinstance(project, dict):
             continue
 
-        # Repair old project records
         if "id" not in project:
             project["id"] = index + 1
 
-        # Repair commonly required fields
         if "name" not in project:
             project["name"] = "Unnamed Project"
 
@@ -118,6 +118,9 @@ def get_current_project():
         if "columns_created" not in project:
             project["columns_created"] = False
 
+        if "beams_created" not in project:
+            project["beams_created"] = False
+
         repaired_projects.append(project)
 
     st.session_state.projects = repaired_projects
@@ -127,7 +130,6 @@ def get_current_project():
         if project.get("id") == project_id:
             return project
 
-    # Current project does not exist
     st.session_state.current_project = None
 
     return None
@@ -153,9 +155,10 @@ def create_project(
             if isinstance(project_id, int):
                 existing_ids.append(project_id)
 
-    next_id = (
-        max(existing_ids, default=0) + 1
-    )
+    next_id = max(
+        existing_ids,
+        default=0
+    ) + 1
 
     project = {
         "id": next_id,
@@ -172,6 +175,7 @@ def create_project(
         "architecture_uploaded": False,
         "grid_created": False,
         "columns_created": False,
+        "beams_created": False,
     }
 
     st.session_state.projects.append(project)
@@ -219,19 +223,6 @@ def get_text_value(entity):
         return entity.dxf.text
     except Exception:
         return ""
-
-
-def point_distance(
-    x1,
-    y1,
-    x2,
-    y2,
-):
-
-    return math.sqrt(
-        (x2 - x1) ** 2 +
-        (y2 - y1) ** 2
-    )
 
 
 # =========================================================
@@ -708,7 +699,6 @@ def build_grid_model(
         x_values
     ):
 
-        # Supports A-Z, then AA, AB...
         if index < 26:
 
             label = chr(
@@ -717,20 +707,16 @@ def build_grid_model(
 
         else:
 
-            first = (
-                chr(
-                    65
-                    +
-                    ((index - 26) // 26)
-                )
+            first = chr(
+                65
+                +
+                ((index - 26) // 26)
             )
 
-            second = (
-                chr(
-                    65
-                    +
-                    ((index - 26) % 26)
-                )
+            second = chr(
+                65
+                +
+                ((index - 26) % 26)
             )
 
             label = (
@@ -748,13 +734,9 @@ def build_grid_model(
         y_values
     ):
 
-        label = str(
-            index + 1
-        )
-
         y_grids.append(
             {
-                "id": label,
+                "id": str(index + 1),
                 "coordinate": value,
             }
         )
@@ -776,14 +758,10 @@ def build_grid_model(
                         y_grid["id"],
 
                     "x":
-                        x_grid[
-                            "coordinate"
-                        ],
+                        x_grid["coordinate"],
 
                     "y":
-                        y_grid[
-                            "coordinate"
-                        ],
+                        y_grid["coordinate"],
                 }
             )
 
@@ -873,17 +851,13 @@ def build_column_model(
     auto_skip_edge_columns=False,
 ):
 
-    x_grids = (
-        grid_model[
-            "x_grids"
-        ]
-    )
+    x_grids = grid_model[
+        "x_grids"
+    ]
 
-    y_grids = (
-        grid_model[
-            "y_grids"
-        ]
-    )
+    y_grids = grid_model[
+        "y_grids"
+    ]
 
     columns = []
     skipped_columns = []
@@ -947,14 +921,10 @@ def build_column_model(
                     y_grid["id"],
 
                 "x":
-                    x_grid[
-                        "coordinate"
-                    ],
+                    x_grid["coordinate"],
 
                 "y":
-                    y_grid[
-                        "coordinate"
-                    ],
+                    y_grid["coordinate"],
 
                 "location_type":
                     location_type,
@@ -1037,6 +1007,420 @@ def build_column_model(
 
 
 # =========================================================
+# BEAM ENGINE - BUILD 10
+# =========================================================
+
+def get_column_lookup(
+    column_model
+):
+
+    lookup = {}
+
+    if not column_model:
+        return lookup
+
+    for column in column_model.get(
+        "columns",
+        []
+    ):
+
+        grid_id = column.get(
+            "grid_id"
+        )
+
+        if grid_id:
+            lookup[grid_id] = column
+
+    return lookup
+
+
+def calculate_beam_type(
+    start_x_grid,
+    start_y_grid,
+    end_x_grid,
+    end_y_grid,
+):
+
+    if start_y_grid == end_y_grid:
+        return "X-DIRECTION"
+
+    if start_x_grid == end_x_grid:
+        return "Y-DIRECTION"
+
+    return "DIAGONAL"
+
+
+def build_beam_model(
+    grid_model,
+    column_model,
+    beam_size,
+    include_edge_beams=True,
+):
+
+    if not grid_model:
+        return None
+
+    if not column_model:
+        return None
+
+    x_grids = grid_model.get(
+        "x_grids",
+        []
+    )
+
+    y_grids = grid_model.get(
+        "y_grids",
+        []
+    )
+
+    column_lookup = get_column_lookup(
+        column_model
+    )
+
+    beams = []
+
+    beam_number = 1
+
+    # -----------------------------------------------------
+    # X-DIRECTION BEAMS
+    # Connect adjacent columns along each Y grid
+    # -----------------------------------------------------
+
+    for y_grid in y_grids:
+
+        for x_index in range(
+            len(x_grids) - 1
+        ):
+
+            start_x = x_grids[
+                x_index
+            ]
+
+            end_x = x_grids[
+                x_index + 1
+            ]
+
+            start_grid_id = (
+                f"{start_x['id']}"
+                f"{y_grid['id']}"
+            )
+
+            end_grid_id = (
+                f"{end_x['id']}"
+                f"{y_grid['id']}"
+            )
+
+            start_column = (
+                column_lookup.get(
+                    start_grid_id
+                )
+            )
+
+            end_column = (
+                column_lookup.get(
+                    end_grid_id
+                )
+            )
+
+            if (
+                start_column is None
+                or
+                end_column is None
+            ):
+                continue
+
+            if not include_edge_beams:
+
+                if (
+                    start_column[
+                        "location_type"
+                    ] == "EDGE"
+                    and
+                    end_column[
+                        "location_type"
+                    ] == "EDGE"
+                ):
+                    continue
+
+            span = abs(
+                end_x["coordinate"]
+                -
+                start_x["coordinate"]
+            )
+
+            beam = {
+
+                "beam_id":
+                    f"B{beam_number}",
+
+                "start_column":
+                    start_column[
+                        "column_id"
+                    ],
+
+                "end_column":
+                    end_column[
+                        "column_id"
+                    ],
+
+                "start_grid":
+                    start_grid_id,
+
+                "end_grid":
+                    end_grid_id,
+
+                "start_x":
+                    start_column["x"],
+
+                "start_y":
+                    start_column["y"],
+
+                "end_x":
+                    end_column["x"],
+
+                "end_y":
+                    end_column["y"],
+
+                "span":
+                    round(
+                        span,
+                        3
+                    ),
+
+                "direction":
+                    "X-DIRECTION",
+
+                "beam_type":
+                    "PRIMARY",
+
+                "suggested_size":
+                    beam_size,
+
+                "levels":
+                    "All structural floors",
+
+                "status":
+                    "PROPOSED",
+            }
+
+            beams.append(
+                beam
+            )
+
+            beam_number += 1
+
+    # -----------------------------------------------------
+    # Y-DIRECTION BEAMS
+    # Connect adjacent columns along each X grid
+    # -----------------------------------------------------
+
+    for x_grid in x_grids:
+
+        for y_index in range(
+            len(y_grids) - 1
+        ):
+
+            start_y = y_grids[
+                y_index
+            ]
+
+            end_y = y_grids[
+                y_index + 1
+            ]
+
+            start_grid_id = (
+                f"{x_grid['id']}"
+                f"{start_y['id']}"
+            )
+
+            end_grid_id = (
+                f"{x_grid['id']}"
+                f"{end_y['id']}"
+            )
+
+            start_column = (
+                column_lookup.get(
+                    start_grid_id
+                )
+            )
+
+            end_column = (
+                column_lookup.get(
+                    end_grid_id
+                )
+            )
+
+            if (
+                start_column is None
+                or
+                end_column is None
+            ):
+                continue
+
+            if not include_edge_beams:
+
+                if (
+                    start_column[
+                        "location_type"
+                    ] == "EDGE"
+                    and
+                    end_column[
+                        "location_type"
+                    ] == "EDGE"
+                ):
+                    continue
+
+            span = abs(
+                end_y["coordinate"]
+                -
+                start_y["coordinate"]
+            )
+
+            beam = {
+
+                "beam_id":
+                    f"B{beam_number}",
+
+                "start_column":
+                    start_column[
+                        "column_id"
+                    ],
+
+                "end_column":
+                    end_column[
+                        "column_id"
+                    ],
+
+                "start_grid":
+                    start_grid_id,
+
+                "end_grid":
+                    end_grid_id,
+
+                "start_x":
+                    start_column["x"],
+
+                "start_y":
+                    start_column["y"],
+
+                "end_x":
+                    end_column["x"],
+
+                "end_y":
+                    end_column["y"],
+
+                "span":
+                    round(
+                        span,
+                        3
+                    ),
+
+                "direction":
+                    "Y-DIRECTION",
+
+                "beam_type":
+                    "PRIMARY",
+
+                "suggested_size":
+                    beam_size,
+
+                "levels":
+                    "All structural floors",
+
+                "status":
+                    "PROPOSED",
+            }
+
+            beams.append(
+                beam
+            )
+
+            beam_number += 1
+
+    # -----------------------------------------------------
+    # SUMMARY
+    # -----------------------------------------------------
+
+    x_beams = sum(
+        1
+        for beam in beams
+        if beam[
+            "direction"
+        ] == "X-DIRECTION"
+    )
+
+    y_beams = sum(
+        1
+        for beam in beams
+        if beam[
+            "direction"
+        ] == "Y-DIRECTION"
+    )
+
+    spans = [
+        beam["span"]
+        for beam in beams
+    ]
+
+    summary = {
+
+        "total_beams":
+            len(beams),
+
+        "x_direction_beams":
+            x_beams,
+
+        "y_direction_beams":
+            y_beams,
+
+        "minimum_span":
+            round(
+                min(spans),
+                3
+            )
+            if spans
+            else 0.0,
+
+        "maximum_span":
+            round(
+                max(spans),
+                3
+            )
+            if spans
+            else 0.0,
+
+        "average_span":
+            round(
+                sum(spans)
+                /
+                len(spans),
+                3
+            )
+            if spans
+            else 0.0,
+    }
+
+    return {
+
+        "model_version":
+            "BUILD 10",
+
+        "method":
+            "Grid + column connectivity "
+            "based preliminary beam proposal",
+
+        "beam_size":
+            beam_size,
+
+        "beams":
+            beams,
+
+        "summary":
+            summary,
+    }
+
+
+# =========================================================
 # SIDEBAR
 # =========================================================
 
@@ -1062,6 +1446,7 @@ page = st.sidebar.radio(
         "Structural Building Model",
         "Grid Engine",
         "Column Engine",
+        "Beam Engine",
         "Structural Design",
         "Calculations",
         "Engineer Review",
@@ -1080,9 +1465,7 @@ if page == "Dashboard":
         "🏗️ RAZASTR Dashboard"
     )
 
-    project = (
-        get_current_project()
-    )
+    project = get_current_project()
 
     if project:
 
@@ -1126,9 +1509,9 @@ if page == "Dashboard":
         with col4:
 
             st.metric(
-                "Columns",
+                "Beams",
                 "Proposed"
-                if st.session_state.column_model
+                if st.session_state.beam_model
                 else "Pending",
             )
 
@@ -1179,7 +1562,6 @@ if page == "Dashboard":
     ]
 
     for item in workflow:
-
         st.write(item)
 
 
@@ -1277,7 +1659,6 @@ elif page == "Projects":
         "📂 Projects"
     )
 
-    # Repair old project records before displaying
     get_current_project()
 
     if not st.session_state.projects:
@@ -1303,15 +1684,13 @@ elif page == "Projects":
                 index + 1
             )
 
-            project_name = project.get(
-                "name",
-                "Unnamed Project"
-            )
-
             with st.container():
 
                 st.subheader(
-                    project_name
+                    project.get(
+                        "name",
+                        "Unnamed Project"
+                    )
                 )
 
                 st.write(
@@ -1559,9 +1938,7 @@ elif page == "Architecture Plan":
         "📐 Architecture Plan Upload"
     )
 
-    project = (
-        get_current_project()
-    )
+    project = get_current_project()
 
     if project is None:
 
@@ -1607,15 +1984,11 @@ elif page == "Architecture Plan":
                 ".dxf"
             ):
 
-                saved_path = (
-                    save_uploaded_dxf(
-                        uploaded_file
-                    )
-                )
-
                 file_info[
                     "saved_path"
-                ] = saved_path
+                ] = save_uploaded_dxf(
+                    uploaded_file
+                )
 
             st.session_state.architecture_files.append(
                 file_info
@@ -1661,9 +2034,7 @@ elif page == "DXF Processing":
         "📄 DXF Processing"
     )
 
-    project = (
-        get_current_project()
-    )
+    project = get_current_project()
 
     if project is None:
 
@@ -1687,10 +2058,8 @@ elif page == "DXF Processing":
                 key="process_dxf",
             ):
 
-                path = (
-                    save_uploaded_dxf(
-                        uploaded_file
-                    )
+                path = save_uploaded_dxf(
+                    uploaded_file
                 )
 
                 try:
@@ -1716,10 +2085,8 @@ elif page == "DXF Processing":
 
                     for entity in modelspace:
 
-                        layer = (
-                            get_entity_layer(
-                                entity
-                            )
+                        layer = get_entity_layer(
+                            entity
                         )
 
                         entity_type = (
@@ -1836,28 +2203,24 @@ elif page == "DXF Processing":
             )
 
             with c1:
-
                 st.metric(
                     "Lines",
                     data["lines"],
                 )
 
             with c2:
-
                 st.metric(
                     "Polylines",
                     data["polylines"],
                 )
 
             with c3:
-
                 st.metric(
                     "Circles",
                     data["circles"],
                 )
 
             with c4:
-
                 st.metric(
                     "Text",
                     data["texts"],
@@ -1890,9 +2253,7 @@ elif page == "Architecture Detection":
         "🔍 Architecture Element Detection"
     )
 
-    project = (
-        get_current_project()
-    )
+    project = get_current_project()
 
     if project is None:
 
@@ -1949,8 +2310,8 @@ elif page == "Architecture Detection":
             else:
 
                 st.warning(
-                    "For automatic detection, "
-                    "a DXF file is required."
+                    "A DXF file is required "
+                    "for automatic detection."
                 )
 
         if (
@@ -1968,7 +2329,6 @@ elif page == "Architecture Detection":
             )
 
             with c1:
-
                 st.metric(
                     "Walls",
                     len(
@@ -1980,7 +2340,6 @@ elif page == "Architecture Detection":
                 )
 
             with c2:
-
                 st.metric(
                     "Doors",
                     len(
@@ -1992,7 +2351,6 @@ elif page == "Architecture Detection":
                 )
 
             with c3:
-
                 st.metric(
                     "Windows",
                     len(
@@ -2004,7 +2362,6 @@ elif page == "Architecture Detection":
                 )
 
             with c4:
-
                 st.metric(
                     "Stairs",
                     len(
@@ -2016,7 +2373,6 @@ elif page == "Architecture Detection":
                 )
 
             with c5:
-
                 st.metric(
                     "Core/Lift",
                     len(
@@ -2038,9 +2394,7 @@ elif page == "Structural Building Model":
         "🏢 Structural Building Model"
     )
 
-    project = (
-        get_current_project()
-    )
+    project = get_current_project()
 
     if project is None:
 
@@ -2061,11 +2415,9 @@ elif page == "Structural Building Model":
             key="generate_structural_model_button",
         ):
 
-            model = (
-                build_structural_model()
-            )
+            model = build_structural_model()
 
-            if model is not None:
+            if model:
 
                 st.session_state.structural_model = (
                     model
@@ -2081,22 +2433,15 @@ elif page == "Structural Building Model":
                     "Structural Building Model generated."
                 )
 
-            else:
-
-                st.error(
-                    "Unable to generate model."
-                )
-
         if st.session_state.structural_model:
 
             model = (
-                st.session_state
-                .structural_model
+                st.session_state.structural_model
             )
 
-            geometry = (
-                model["geometry"]
-            )
+            geometry = model[
+                "geometry"
+            ]
 
             st.subheader(
                 "Building Geometry"
@@ -2107,21 +2452,18 @@ elif page == "Structural Building Model":
             )
 
             with c1:
-
                 st.metric(
                     "Width",
                     f"{geometry['width']:.2f} m",
                 )
 
             with c2:
-
                 st.metric(
                     "Depth",
                     f"{geometry['depth']:.2f} m",
                 )
 
             with c3:
-
                 st.metric(
                     "Area",
                     f"{geometry['area']:.2f} m²",
@@ -2146,9 +2488,7 @@ elif page == "Grid Engine":
         "📏 Grid Engine"
     )
 
-    project = (
-        get_current_project()
-    )
+    project = get_current_project()
 
     if project is None:
 
@@ -2174,9 +2514,9 @@ elif page == "Grid Engine":
             .structural_model
         )
 
-        geometry = (
-            model["geometry"]
-        )
+        geometry = model[
+            "geometry"
+        ]
 
         st.subheader(
             "Building Geometry"
@@ -2187,31 +2527,24 @@ elif page == "Grid Engine":
         )
 
         with c1:
-
             st.metric(
                 "Width",
                 f"{geometry['width']:.2f} m",
             )
 
         with c2:
-
             st.metric(
                 "Depth",
                 f"{geometry['depth']:.2f} m",
             )
 
         with c3:
-
             st.metric(
                 "Area",
                 f"{geometry['area']:.2f} m²",
             )
 
         st.divider()
-
-        st.subheader(
-            "Grid Spacing"
-        )
 
         col1, col2 = (
             st.columns(2)
@@ -2225,7 +2558,7 @@ elif page == "Grid Engine":
                 max_value=20.0,
                 value=5.0,
                 step=0.5,
-                key="grid_x_spacing_build9",
+                key="grid_x_spacing_build10",
             )
 
         with col2:
@@ -2236,12 +2569,12 @@ elif page == "Grid Engine":
                 max_value=20.0,
                 value=5.0,
                 step=0.5,
-                key="grid_y_spacing_build9",
+                key="grid_y_spacing_build10",
             )
 
         if st.button(
             "📏 Generate Grid",
-            key="generate_grid_button_build9",
+            key="generate_grid_button_build10",
         ):
 
             grid = build_grid_model(
@@ -2258,11 +2591,9 @@ elif page == "Grid Engine":
                 "structural"
             ][
                 "grid"
-            ] = (
-                grid[
-                    "intersections"
-                ]
-            )
+            ] = grid[
+                "intersections"
+            ]
 
             model[
                 "status"
@@ -2281,7 +2612,7 @@ elif page == "Grid Engine":
             )
 
             st.success(
-                "Structural grid generated successfully."
+                "Structural grid generated."
             )
 
         if st.session_state.grid_model:
@@ -2299,7 +2630,6 @@ elif page == "Grid Engine":
             )
 
             with c1:
-
                 st.metric(
                     "X Grids",
                     grid[
@@ -2310,7 +2640,6 @@ elif page == "Grid Engine":
                 )
 
             with c2:
-
                 st.metric(
                     "Y Grids",
                     grid[
@@ -2321,7 +2650,6 @@ elif page == "Grid Engine":
                 )
 
             with c3:
-
                 st.metric(
                     "Intersections",
                     grid[
@@ -2330,10 +2658,6 @@ elif page == "Grid Engine":
                         "intersection_count"
                     ],
                 )
-
-            st.subheader(
-                "Grid Intersections"
-            )
 
             st.dataframe(
                 grid[
@@ -2353,9 +2677,7 @@ elif page == "Column Engine":
         "🏗️ Intelligent Column Engine"
     )
 
-    project = (
-        get_current_project()
-    )
+    project = get_current_project()
 
     if project is None:
 
@@ -2370,7 +2692,7 @@ elif page == "Column Engine":
     ):
 
         st.warning(
-            "Please generate Structural "
+            "Generate Structural "
             "Building Model first."
         )
 
@@ -2380,18 +2702,10 @@ elif page == "Column Engine":
     ):
 
         st.warning(
-            "Please generate Grid first."
+            "Generate Grid first."
         )
 
     else:
-
-        st.success(
-            "Structural Model + Grid available."
-        )
-
-        st.subheader(
-            "Column Proposal Settings"
-        )
 
         column_size = st.selectbox(
             "Preliminary Column Size",
@@ -2415,65 +2729,16 @@ elif page == "Column Engine":
             key="skip_edge_columns_option",
         )
 
-        grid = (
-            st.session_state.grid_model
-        )
-
-        st.subheader(
-            "Grid Information"
-        )
-
-        c1, c2, c3 = (
-            st.columns(3)
-        )
-
-        with c1:
-
-            st.metric(
-                "X Grid Count",
-                grid[
-                    "summary"
-                ][
-                    "x_grid_count"
-                ],
-            )
-
-        with c2:
-
-            st.metric(
-                "Y Grid Count",
-                grid[
-                    "summary"
-                ][
-                    "y_grid_count"
-                ],
-            )
-
-        with c3:
-
-            st.metric(
-                "Grid Intersections",
-                grid[
-                    "summary"
-                ][
-                    "intersection_count"
-                ],
-            )
-
-        st.divider()
-
         if st.button(
             "🏗️ Generate Column Proposal",
             key="generate_column_proposal_button",
         ):
 
-            column_model = (
-                build_column_model(
-                    st.session_state.structural_model,
-                    grid,
-                    column_size,
-                    skip_edge,
-                )
+            column_model = build_column_model(
+                st.session_state.structural_model,
+                st.session_state.grid_model,
+                column_size,
+                skip_edge,
             )
 
             st.session_state.column_model = (
@@ -2484,11 +2749,9 @@ elif page == "Column Engine":
                 "structural"
             ][
                 "columns"
-            ] = (
-                column_model[
-                    "columns"
-                ]
-            )
+            ] = column_model[
+                "columns"
+            ]
 
             st.session_state.structural_model[
                 "status"
@@ -2507,23 +2770,200 @@ elif page == "Column Engine":
             )
 
             st.success(
-                "Column proposal generated successfully."
+                "Column proposal generated."
             )
 
         if st.session_state.column_model:
 
-            column_model = (
+            model = (
                 st.session_state.column_model
             )
 
-            st.subheader(
-                "Column Summary"
+            summary = model[
+                "summary"
+            ]
+
+            c1, c2, c3, c4 = (
+                st.columns(4)
+            )
+
+            with c1:
+                st.metric(
+                    "Total",
+                    summary[
+                        "total_columns"
+                    ],
+                )
+
+            with c2:
+                st.metric(
+                    "Corner",
+                    summary[
+                        "corner_columns"
+                    ],
+                )
+
+            with c3:
+                st.metric(
+                    "Edge",
+                    summary[
+                        "edge_columns"
+                    ],
+                )
+
+            with c4:
+                st.metric(
+                    "Interior",
+                    summary[
+                        "interior_columns"
+                    ],
+                )
+
+            st.dataframe(
+                model[
+                    "columns"
+                ],
+                use_container_width=True,
+            )
+
+
+# =========================================================
+# BEAM ENGINE
+# =========================================================
+
+elif page == "Beam Engine":
+
+    st.title(
+        "🏗️ Intelligent Beam Engine"
+    )
+
+    project = get_current_project()
+
+    if project is None:
+
+        st.warning(
+            "Please create/select "
+            "a project first."
+        )
+
+    elif (
+        st.session_state.grid_model
+        is None
+    ):
+
+        st.warning(
+            "Please generate Grid first."
+        )
+
+    elif (
+        st.session_state.column_model
+        is None
+    ):
+
+        st.warning(
+            "Please generate Column Proposal first."
+        )
+
+    else:
+
+        st.success(
+            "Grid + Column Proposal available."
+        )
+
+        st.subheader(
+            "Beam Proposal Settings"
+        )
+
+        beam_size = st.selectbox(
+            "Preliminary Beam Size",
+            [
+                "230 x 300 mm",
+                "230 x 450 mm",
+                "230 x 500 mm",
+                "300 x 450 mm",
+                "300 x 500 mm",
+                "300 x 600 mm",
+                "300 x 750 mm",
+                "Engineer Defined",
+            ],
+            index=1,
+            key="beam_size_selector_build10",
+        )
+
+        include_edge_beams = st.checkbox(
+            "Include edge beams",
+            value=True,
+            key="include_edge_beams_build10",
+        )
+
+        st.divider()
+
+        if st.button(
+            "🏗️ Generate Beam Proposal",
+            key="generate_beam_proposal_button_build10",
+        ):
+
+            beam_model = build_beam_model(
+                st.session_state.grid_model,
+                st.session_state.column_model,
+                beam_size,
+                include_edge_beams,
+            )
+
+            if beam_model is None:
+
+                st.error(
+                    "Unable to generate beam model."
+                )
+
+            else:
+
+                st.session_state.beam_model = (
+                    beam_model
+                )
+
+                st.session_state.structural_model[
+                    "structural"
+                ][
+                    "beams"
+                ] = beam_model[
+                    "beams"
+                ]
+
+                st.session_state.structural_model[
+                    "status"
+                ][
+                    "beams"
+                ] = "PROPOSED"
+
+                project[
+                    "beams_created"
+                ] = True
+
+                project[
+                    "status"
+                ] = (
+                    "Beam Proposal Created"
+                )
+
+                st.success(
+                    "Beam proposal generated successfully."
+                )
+
+        if st.session_state.beam_model:
+
+            beam_model = (
+                st.session_state.beam_model
             )
 
             summary = (
-                column_model[
+                beam_model[
                     "summary"
                 ]
+            )
+
+            st.subheader(
+                "Beam Summary"
             )
 
             c1, c2, c3, c4, c5 = (
@@ -2533,80 +2973,62 @@ elif page == "Column Engine":
             with c1:
 
                 st.metric(
-                    "Total",
+                    "Total Beams",
                     summary[
-                        "total_columns"
+                        "total_beams"
                     ],
                 )
 
             with c2:
 
                 st.metric(
-                    "Corner",
+                    "X-Direction",
                     summary[
-                        "corner_columns"
+                        "x_direction_beams"
                     ],
                 )
 
             with c3:
 
                 st.metric(
-                    "Edge",
+                    "Y-Direction",
                     summary[
-                        "edge_columns"
+                        "y_direction_beams"
                     ],
                 )
 
             with c4:
 
                 st.metric(
-                    "Interior",
-                    summary[
-                        "interior_columns"
-                    ],
+                    "Min Span",
+                    f"{summary['minimum_span']:.2f} m",
                 )
 
             with c5:
 
                 st.metric(
-                    "Skipped",
-                    summary[
-                        "skipped_columns"
-                    ],
+                    "Max Span",
+                    f"{summary['maximum_span']:.2f} m",
                 )
 
             st.subheader(
-                "Column Schedule"
+                "Beam Schedule"
             )
 
             st.dataframe(
-                column_model[
-                    "columns"
+                beam_model[
+                    "beams"
                 ],
                 use_container_width=True,
             )
 
-            if column_model[
-                "skipped_columns"
-            ]:
-
-                st.subheader(
-                    "Skipped Columns"
-                )
-
-                st.dataframe(
-                    column_model[
-                        "skipped_columns"
-                    ],
-                    use_container_width=True,
-                )
-
             st.warning(
-                "IMPORTANT: This is a preliminary "
-                "column proposal based on grid intersections. "
-                "Final column size, position and continuity "
-                "must be verified by a structural engineer "
-                "after load analysis and design checks."
+                "IMPORTANT: This beam network is a "
+                "preliminary connectivity proposal. "
+                "Final beam size, reinforcement, "
+                "continuity, openings and design must "
+                "be verified through structural analysis "
+                "and engineer approval."
             )
 
 
@@ -2637,7 +3059,7 @@ elif page == "Structural Design":
             "Column Engine",
 
         "BUILD 10":
-            "Beam Engine - Pending",
+            "Beam Engine",
 
         "BUILD 11":
             "Slab Engine - Pending",
@@ -2671,14 +3093,10 @@ elif page == "Calculations":
     st.info(
         "Load analysis, structural design "
         "and code checks will be connected "
-        "after the structural component engines."
+        "after the component engines."
     )
 
-    st.write(
-        "Future calculation modules:"
-    )
-
-    calculation_modules = [
+    modules = [
 
         "Dead Load",
 
@@ -2701,7 +3119,7 @@ elif page == "Calculations":
         "Code Compliance Checks",
     ]
 
-    for item in calculation_modules:
+    for item in modules:
 
         st.write(
             f"- {item}"
@@ -2733,6 +3151,8 @@ elif page == "Engineer Review":
         "Grid Proposal",
 
         "Column Proposal",
+
+        "Beam Proposal",
 
         "Engineer Review",
 
@@ -2776,9 +3196,21 @@ elif page == "Engineer Review":
             "Column Proposal not available."
         )
 
+    if st.session_state.beam_model:
+
+        st.success(
+            "Beam Proposal Available"
+        )
+
+    else:
+
+        st.warning(
+            "Beam Proposal not available."
+        )
+
     st.info(
-        "Engineer approval will be implemented "
-        "after the structural calculation engines."
+        "Final engineer approval will be connected "
+        "with the design/check engine."
     )
 
 
@@ -2836,6 +3268,6 @@ elif page == "Reports & Drawings":
 st.divider()
 
 st.caption(
-    "RAZASTR BUILD 9 | Intelligent Column Engine | "
+    "RAZASTR BUILD 10 | Intelligent Beam Engine | "
     "AI Proposal → Engineer Review → Engineer Approval"
 )

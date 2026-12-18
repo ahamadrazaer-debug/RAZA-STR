@@ -1,288 +1,271 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from dataclasses import dataclass, field
 from enum import Enum
-import hashlib
-import json
 import math
-import os
-from pathlib import Path
-import platform
-import sys
-import tempfile
-from typing import Iterable, Literal
+from typing import Iterable
 
 import ezdxf
-import pandas as pd
-from pydantic import BaseModel, Field
-import streamlit as st
+
+from razastr.detailing.bbs import (
+    DXF_LAYER_SPEC,
+    BarShape,
+    RebarItem,
+    development_length_mm,
+)
 
 
-# =============================================================================
-# 1. RUNTIME CONFIG & SCHEMAS
-# =============================================================================
-
-@dataclass(frozen=True)
-class RuntimeConfig:
-    app_name: str = "RAZASTR"
-    page_icon: str = "🏗️"
-    build_label: str = "BUILD 23 — COMBINED RUNTIME"
-    disclaimer_warning: str = "PRELIMINARY — ENGINEER VERIFICATION REQUIRED"
-    disclaimer_caption: str = (
-        "RAZASTR is structural engineering assistance software. "
-        "Final structural design and construction drawings require "
-        "verification and approval by a qualified structural engineer."
-    )
-
-
-CONFIG = RuntimeConfig()
-STATE_KEY_CLICKS = "razastr_runtime_test_clicks"
-STATE_KEY_BBS_ITEMS = "razastr_bbs_items"
-
-
-class VerificationStatus(str, Enum):
-    PRELIMINARY = "PRELIMINARY — NOT FOR CONSTRUCTION"
-    CHECKED = "CHECKED — PENDING STAMP"
-    APPROVED = "APPROVED FOR CONSTRUCTION"
-
-
-class RevisionEntry(BaseModel):
-    rev: str = Field(..., min_length=1, max_length=4)
-    rev_date: date
-    description: str
-    drawn_by: str
-    checked_by: str
-
-
-class TitleBlockSchema(BaseModel):
-    consultancy_name: str = "Raza Consultancy Associates"
-    brand_line: str = "AHAM ASSOCIATES — Structural & Construction"
-    location: str = "Shivpur, Varanasi, UP"
-    project_title: str
-    project_code: str
-    drawing_title: str
-    drawing_number: str
-    sheet_size: Literal["A1", "A2", "A3", "A4"] = "A3"
-    scale_label: str = "NTS"
-    units: Literal["MM / KG / KN"] = "MM / KG / KN"
-    design_codes: list[str] = Field(default_factory=lambda: ["IS 456:2000", "IS 2502"])
-    build_version: str = "BUILD 23"
-    input_hash: str = Field(..., min_length=12)
-    status: VerificationStatus = VerificationStatus.PRELIMINARY
-    drawn_by: str = "Ahamad Raza"
-    checked_by: str = ""
-    approved_by: str = ""
-    issue_date: date
-    revisions: list[RevisionEntry] = Field(default_factory=list)
-
-
-# =============================================================================
-# 2. BBS, IS 456 ANCHORAGE & DXF EXPORT ENGINE
-# =============================================================================
-
-class BarShape(str, Enum):
-    STRAIGHT = "STRAIGHT"
-    CRANKED = "CRANKED"
-    STIRRUP = "STIRRUP"
-
-
-class StressCondition(str, Enum):
-    FLEXURAL_TENSION = "FLEXURAL_TENSION"
-    DIRECT_TENSION = "DIRECT_TENSION"
-    COMPRESSION = "COMPRESSION"
-
-
-DXF_LAYER_SPEC: dict[str, tuple[int, str]] = {
-    "STR-CONC-OUTLINE": (7, "CONTINUOUS"),
-    "STR-CONC-HIDDEN": (8, "HIDDEN"),
-    "STR-GRID-AXIS": (1, "CENTER"),
-    "STR-REBAR-MAIN": (3, "CONTINUOUS"),
-    "STR-REBAR-LINK": (5, "CONTINUOUS"),
-    "STR-REBAR-BARMARK": (2, "CONTINUOUS"),
-    "STR-DIM-TEXT": (4, "CONTINUOUS"),
-    "STR-HATCH-CONC": (9, "CONTINUOUS"),
-    "TITLE-BORDER": (7, "CONTINUOUS"),
-    "TITLE-TEXT": (7, "CONTINUOUS"),
-    "STAMP-DRAFT": (1, "DASHED"),
-}
-
-_IS456_BASE_TAU_BD_MPA: dict[str, float] = {
-    "M20": 1.2,
-    "M25": 1.4,
-    "M30": 1.5,
-    "M35": 1.7,
-    "M40": 1.9,
-    "M45": 1.9,
-    "M50": 1.9,
-}
+class MemberRole(str, Enum):
+    PRIMARY = "PRIMARY"
+    SECONDARY = "SECONDARY"
+    TRANSFER = "TRANSFER"
+    CANTILEVER = "CANTILEVER"
 
 
 @dataclass(frozen=True)
-class RebarItem:
-    bar_mark: str
-    member_id: str
-    shape: BarShape
-    dia_mm: int
-    count_per_member: int
-    num_members: int = 1
-    a_mm: float = 0.0
-    b_mm: float = 0.0
-    crank_angle_deg: float = 45.0
-    hook_count: int = 2
-    hook_allowance_d: float = 9.0
-    cover_mm: float = 40.0
-    seismic_hooks: bool = True
+class GridAxis:
+    label: str
+    coord_mm: float
+    orientation: str  # "X" (vertical grid line) or "Y" (horizontal grid line)
+
+
+@dataclass(frozen=True)
+class RectZone:
+    name: str
+    x_min_mm: float
+    y_min_mm: float
+    x_max_mm: float
+    y_max_mm: float
+    is_core_wall: bool = False
+
+
+@dataclass(frozen=True)
+class ColumnSpec:
+    mark: str
+    x_mm: float
+    y_mm: float
+    width_mm: float = 300.0
+    depth_mm: float = 450.0
+    rotation_deg: float = 0.0
+    notes: str = ""
+
+
+@dataclass(frozen=True)
+class BeamSpec:
+    mark: str
+    start_xy_mm: tuple[float, float]
+    end_xy_mm: tuple[float, float]
+    width_mm: float = 230.0
+    depth_mm: float = 450.0
+    role: MemberRole = MemberRole.PRIMARY
+    notes: str = ""
 
     @property
-    def total_bars(self) -> int:
-        return self.count_per_member * self.num_members
-
-    @property
-    def unit_weight_kg_per_m(self) -> float:
-        return (self.dia_mm ** 2) / 162.2
-
-    def bend_deduction_mm(self) -> float:
-        d = float(self.dia_mm)
-        if self.shape == BarShape.STRAIGHT:
-            return self.hook_count * self.hook_allowance_d * d
-        if self.shape == BarShape.CRANKED:
-            bend_factor = 1.0 if self.crank_angle_deg <= 45.0 else 2.0
-            return (2.0 * bend_factor * d) + (self.hook_count * self.hook_allowance_d * d)
-        if self.shape == BarShape.STIRRUP:
-            hook_d = 3.0 if self.seismic_hooks else 2.0
-            return (3.0 * 2.0 * d) + (2.0 * hook_d * d)
-        raise ValueError(f"Unsupported bar shape: {self.shape}")
-
-    def cutting_length_mm(self) -> float:
-        d = float(self.dia_mm)
-        if self.shape == BarShape.STRAIGHT:
-            raw = self.a_mm
-        elif self.shape == BarShape.CRANKED:
-            factor = 0.42 if self.crank_angle_deg >= 45.0 else 0.58
-            raw = self.a_mm + (factor * max(self.b_mm - 2.0 * self.cover_mm, 0.0))
-        elif self.shape == BarShape.STIRRUP:
-            inner_a = max(self.a_mm - 2.0 * self.cover_mm, 0.0)
-            inner_b = max(self.b_mm - 2.0 * self.cover_mm, 0.0)
-            raw = 2.0 * (inner_a + inner_b)
-        else:
-            raise ValueError(f"Unsupported bar shape: {self.shape}")
-
-        cut_len = raw - self.bend_deduction_mm() + (self.hook_count * self.hook_allowance_d * d)
-        return max(math.ceil(cut_len / 5.0) * 5.0, 0.0)
-
-    def total_length_m(self) -> float:
-        return (self.cutting_length_mm() * self.total_bars) / 1000.0
-
-    def total_weight_kg(self) -> float:
-        return self.total_length_m() * self.unit_weight_kg_per_m
+    def span_mm(self) -> float:
+        return math.hypot(
+            self.end_xy_mm[0] - self.start_xy_mm[0],
+            self.end_xy_mm[1] - self.start_xy_mm[1],
+        )
 
 
-def summarize_bbs(items: Iterable[RebarItem]) -> dict[int, float]:
-    totals: dict[int, float] = {}
-    for item in items:
-        totals[item.dia_mm] = round(totals.get(item.dia_mm, 0.0) + item.total_weight_kg(), 2)
-    return dict(sorted(totals.items()))
+@dataclass
+class FramingLayout:
+    x_axes: list[GridAxis]
+    y_axes: list[GridAxis]
+    columns: list[ColumnSpec]
+    beams: list[BeamSpec]
+    core_zones: list[RectZone] = field(default_factory=list)
+    wall_segments: list[tuple[tuple[float, float], tuple[float, float]]] = field(default_factory=list)
 
 
-def is456_design_bond_stress_mpa(
-    concrete_grade: str,
+def generate_framing_from_grid(
+    x_spacings_mm: list[float],
+    y_spacings_mm: list[float],
     *,
-    deformed_bars: bool = True,
-    compression: bool = False,
-) -> float:
-    grade = concrete_grade.strip().upper()
-    if grade not in _IS456_BASE_TAU_BD_MPA:
-        raise ValueError(f"Unsupported concrete grade for IS 456 bond stress: {concrete_grade}")
-    tau_bd = _IS456_BASE_TAU_BD_MPA[grade]
-    if deformed_bars:
-        tau_bd *= 1.6
-    if compression:
-        tau_bd *= 1.25
-    return tau_bd
+    col_width_mm: float = 300.0,
+    col_depth_mm: float = 450.0,
+    beam_width_mm: float = 230.0,
+    beam_depth_mm: float = 450.0,
+    transfer_span_threshold_mm: float = 6500.0,
+    core_zones: Iterable[RectZone] = (),
+    cantilever_bay_indices_x: set[int] | None = None,
+    cantilever_bay_indices_y: set[int] | None = None,
+) -> FramingLayout:
+    """Build column & beam framing from bay spacings while flagging lift/stair/wide-span zones."""
+    if not x_spacings_mm or not y_spacings_mm:
+        raise ValueError("x_spacings_mm and y_spacings_mm must be non-empty.")
 
+    cantilever_x = cantilever_bay_indices_x or set()
+    cantilever_y = cantilever_bay_indices_y or set()
+    zones = list(core_zones)
 
-def development_length_mm(
-    dia_mm: float,
-    fy_mpa: float,
-    concrete_grade: str,
-    *,
-    deformed_bars: bool = True,
-    compression: bool = False,
-    stress_ratio: float = 0.87,
-    bundled_bars: int = 1,
-    round_up_to_mm: int = 5,
-) -> float:
-    if dia_mm <= 0 or fy_mpa <= 0:
-        raise ValueError("dia_mm and fy_mpa must be positive.")
-    if bundled_bars not in (1, 2, 3):
-        raise ValueError("bundled_bars must be 1, 2, or 3.")
+    x_coords = [0.0]
+    for dx in x_spacings_mm:
+        x_coords.append(x_coords[-1] + float(dx))
 
-    tau_bd = is456_design_bond_stress_mpa(
-        concrete_grade,
-        deformed_bars=deformed_bars,
-        compression=compression,
+    y_coords = [0.0]
+    for dy in y_spacings_mm:
+        y_coords.append(y_coords[-1] + float(dy))
+
+    x_axes = [GridAxis(label=chr(65 + i), coord_mm=x, orientation="X") for i, x in enumerate(x_coords)]
+    y_axes = [GridAxis(label=str(i + 1), coord_mm=y, orientation="Y") for i, y in enumerate(y_coords)]
+
+    def _inside_core(x: float, y: float) -> bool:
+        return any(
+            z.x_min_mm < x < z.x_max_mm and z.y_min_mm < y < z.y_max_mm
+            for z in zones
+        )
+
+    columns: list[ColumnSpec] = []
+    c_idx = 1
+    for xi, gx in enumerate(x_axes):
+        for yi, gy in enumerate(y_axes):
+            if _inside_core(gx.coord_mm, gy.coord_mm):
+                continue
+            is_perimeter = xi in (0, len(x_axes) - 1) or yi in (0, len(y_axes) - 1)
+            w = col_width_mm if is_perimeter else max(col_width_mm, 300.0)
+            d = col_depth_mm if is_perimeter else max(col_depth_mm, 450.0)
+            note = "Perimeter/Corner" if is_perimeter else "Interior Grid"
+            columns.append(
+                ColumnSpec(
+                    mark=f"C{c_idx}",
+                    x_mm=gx.coord_mm,
+                    y_mm=gy.coord_mm,
+                    width_mm=w,
+                    depth_mm=d,
+                    notes=note,
+                )
+            )
+            c_idx += 1
+
+    beams: list[BeamSpec] = []
+    b_idx = 1
+
+    # Horizontal beams along Y grid lines
+    for yi, gy in enumerate(y_axes):
+        for xi in range(len(x_axes) - 1):
+            x0, x1 = x_axes[xi].coord_mm, x_axes[xi + 1].coord_mm
+            span = abs(x1 - x0)
+            if xi in cantilever_x:
+                role = MemberRole.CANTILEVER
+                depth = max(beam_depth_mm, 500.0)
+                note = "Cantilever/Projection bay"
+            elif span >= transfer_span_threshold_mm:
+                role = MemberRole.TRANSFER
+                depth = max(beam_depth_mm, 600.0)
+                note = "Wide/Transfer span — check shear & deflection"
+            else:
+                role = MemberRole.PRIMARY
+                depth = beam_depth_mm
+                note = f"Grid {x_axes[xi].label}-{x_axes[xi+1].label} @ {gy.label}"
+
+            beams.append(
+                BeamSpec(
+                    mark=f"BX{b_idx}",
+                    start_xy_mm=(x0, gy.coord_mm),
+                    end_xy_mm=(x1, gy.coord_mm),
+                    width_mm=beam_width_mm,
+                    depth_mm=depth,
+                    role=role,
+                    notes=note,
+                )
+            )
+            b_idx += 1
+
+    # Vertical beams along X grid lines
+    for xi, gx in enumerate(x_axes):
+        for yi in range(len(y_axes) - 1):
+            y0, y1 = y_axes[yi].coord_mm, y_axes[yi + 1].coord_mm
+            span = abs(y1 - y0)
+            if yi in cantilever_y:
+                role = MemberRole.CANTILEVER
+                depth = max(beam_depth_mm, 500.0)
+                note = "Cantilever/Projection bay"
+            elif span >= transfer_span_threshold_mm:
+                role = MemberRole.TRANSFER
+                depth = max(beam_depth_mm, 600.0)
+                note = "Wide/Transfer span — check shear & deflection"
+            else:
+                role = MemberRole.PRIMARY
+                depth = beam_depth_mm
+                note = f"Grid {gx.label} @ {y_axes[yi].label}-{y_axes[yi+1].label}"
+
+            beams.append(
+                BeamSpec(
+                    mark=f"BY{b_idx}",
+                    start_xy_mm=(gx.coord_mm, y0),
+                    end_xy_mm=(gx.coord_mm, y1),
+                    width_mm=beam_width_mm,
+                    depth_mm=depth,
+                    role=role,
+                    notes=note,
+                )
+            )
+            b_idx += 1
+
+    return FramingLayout(
+        x_axes=x_axes,
+        y_axes=y_axes,
+        columns=columns,
+        beams=beams,
+        core_zones=zones,
     )
-    sigma_s = stress_ratio * fy_mpa
-    ld = (dia_mm * sigma_s) / (4.0 * tau_bd)
-
-    if bundled_bars == 2:
-        ld *= 1.10
-    elif bundled_bars == 3:
-        ld *= 1.20
-
-    if round_up_to_mm > 0:
-        return float(math.ceil(ld / round_up_to_mm) * round_up_to_mm)
-    return ld
 
 
-def tension_lap_splice_length_mm(
-    dia_mm: float,
-    fy_mpa: float,
-    concrete_grade: str,
+def starter_bbs_from_framing(
+    layout: FramingLayout,
     *,
-    condition: StressCondition = StressCondition.FLEXURAL_TENSION,
-    percent_lapped_at_section: float = 50.0,
-    top_cast_low_cover: bool = False,
-    deformed_bars: bool = True,
-    round_up_to_mm: int = 5,
-) -> float:
-    if dia_mm > 36.0:
-        raise ValueError("IS 456 Cl. 26.2.5.1 prohibits lap splices for bars > 36 mm.")
-    if condition == StressCondition.COMPRESSION:
-        raise ValueError("Use compression lap check for COMPRESSION members.")
-    if not (0.0 < percent_lapped_at_section <= 100.0):
-        raise ValueError("percent_lapped_at_section must be in (0, 100].")
+    concrete_grade: str = "M25",
+    fy_mpa: float = 500.0,
+    main_dia_mm: int = 16,
+    link_dia_mm: int = 8,
+    cover_mm: float = 30.0,
+) -> list[RebarItem]:
+    """Generate preliminary beam main + stirrup RebarItems from a FramingLayout."""
+    ld_mm = development_length_mm(main_dia_mm, fy_mpa, concrete_grade)
+    items: list[RebarItem] = []
 
-    ld = development_length_mm(
-        dia_mm=dia_mm,
-        fy_mpa=fy_mpa,
-        concrete_grade=concrete_grade,
-        deformed_bars=deformed_bars,
-        compression=False,
-        round_up_to_mm=0,
-    )
-    base_ld = (2.0 * ld) if condition == StressCondition.DIRECT_TENSION else ld
-    lap = max(base_ld, 30.0 * dia_mm)
+    for beam in layout.beams:
+        span_with_anchorage = beam.span_mm + (2.0 * ld_mm)
+        items.append(
+            RebarItem(
+                bar_mark=f"{beam.mark}-T1",
+                member_id=beam.mark,
+                shape=BarShape.STRAIGHT,
+                dia_mm=main_dia_mm,
+                count_per_member=3,
+                num_members=1,
+                a_mm=span_with_anchorage,
+                cover_mm=cover_mm,
+            )
+        )
+        link_count = max(int(math.ceil(beam.span_mm / 150.0)) + 1, 2)
+        items.append(
+            RebarItem(
+                bar_mark=f"{beam.mark}-L1",
+                member_id=beam.mark,
+                shape=BarShape.STIRRUP,
+                dia_mm=link_dia_mm,
+                count_per_member=link_count,
+                num_members=1,
+                a_mm=beam.width_mm,
+                b_mm=beam.depth_mm,
+                cover_mm=25.0,
+                seismic_hooks=True,
+            )
+        )
 
-    if percent_lapped_at_section > 75.0:
-        lap *= 1.5
-    elif percent_lapped_at_section > 50.0:
-        lap *= 1.3
-
-    if top_cast_low_cover:
-        lap *= 1.4
-
-    if round_up_to_mm > 0:
-        return float(math.ceil(lap / round_up_to_mm) * round_up_to_mm)
-    return lap
+    return items
 
 
-def export_bbs_to_dxf(
-    items: list[RebarItem],
+def export_framing_to_dxf(
+    layout: FramingLayout,
     title_block: dict[str, str],
     output_path: str,
+    *,
+    scale_to_meters_for_plot: bool = False,
 ) -> str:
+    """Export column/beam framing plan to DXF using RAZASTR layer standards."""
     doc = ezdxf.new(setup=True)
     msp = doc.modelspace()
 
@@ -293,304 +276,85 @@ def export_bbs_to_dxf(
             if linetype in doc.linetypes:
                 layer.linetype = linetype
 
-    frame = [(0, 0), (420, 0), (420, 297), (0, 297), (0, 0)]
-    msp.add_lwpolyline(frame, close=True, dxfattribs={"layer": "TITLE-BORDER"})
+    if "ARCH-REF" not in doc.layers:
+        arch_layer = doc.layers.add("ARCH-REF")
+        arch_layer.color = 1  # red wall reference matching wall plan conventions
 
-    tb = [(260, 0), (420, 0), (420, 75), (260, 75), (260, 0)]
-    msp.add_lwpolyline(tb, close=True, dxfattribs={"layer": "TITLE-BORDER"})
-    msp.add_text(
-        f"{title_block.get('consultancy_name', 'RAZASTR')} | {title_block.get('drawing_number', 'DWG-01')}",
-        dxfattribs={"layer": "TITLE-TEXT", "height": 3.5},
-    ).set_placement((266, 62))
-    msp.add_text(
-        title_block.get("status", VerificationStatus.PRELIMINARY.value),
-        dxfattribs={"layer": "STAMP-DRAFT", "height": 3.0},
-    ).set_placement((266, 12))
+    factor = 0.001 if scale_to_meters_for_plot else 1.0
+    ext = 800.0 * factor
 
-    headers = ["MARK", "DIA", "NO.", "CUT(mm)", "LEN(m)", "WT(kg)"]
-    col_x = [15, 45, 70, 95, 130, 160]
-    y = 275
-    for text, x in zip(headers, col_x):
-        msp.add_text(text, dxfattribs={"layer": "TITLE-TEXT", "height": 3.2}).set_placement((x, y))
+    min_x = min((a.coord_mm for a in layout.x_axes), default=0.0) * factor
+    max_x = max((a.coord_mm for a in layout.x_axes), default=1000.0) * factor
+    min_y = min((a.coord_mm for a in layout.y_axes), default=0.0) * factor
+    max_y = max((a.coord_mm for a in layout.y_axes), default=1000.0) * factor
 
-    for item in items:
-        y -= 7
-        row = [
-            item.bar_mark,
-            f"T{item.dia_mm}",
-            str(item.total_bars),
-            f"{item.cutting_length_mm():.0f}",
-            f"{item.total_length_m():.2f}",
-            f"{item.total_weight_kg():.2f}",
+    # Grid lines
+    for gx in layout.x_axes:
+        x = gx.coord_mm * factor
+        msp.add_line((x, min_y - ext), (x, max_y + ext), dxfattribs={"layer": "STR-GRID-AXIS"})
+        msp.add_text(
+            gx.label,
+            dxfattribs={"layer": "STR-DIM-TEXT", "height": 220 * factor if not scale_to_meters_for_plot else 0.25},
+        ).set_placement((x, max_y + ext + (120 * factor if not scale_to_meters_for_plot else 0.15)))
+
+    for gy in layout.y_axes:
+        y = gy.coord_mm * factor
+        msp.add_line((min_x - ext, y), (max_x + ext, y), dxfattribs={"layer": "STR-GRID-AXIS"})
+        msp.add_text(
+            gy.label,
+            dxfattribs={"layer": "STR-DIM-TEXT", "height": 220 * factor if not scale_to_meters_for_plot else 0.25},
+        ).set_placement((min_x - ext - (260 * factor if not scale_to_meters_for_plot else 0.35), y))
+
+    # Optional architectural wall reference segments
+    for (x0, y0), (x1, y1) in layout.wall_segments:
+        msp.add_line((x0 * factor, y0 * factor), (x1 * factor, y1 * factor), dxfattribs={"layer": "ARCH-REF"})
+
+    # Lift / stair core zones
+    for z in layout.core_zones:
+        pts = [
+            (z.x_min_mm * factor, z.y_min_mm * factor),
+            (z.x_max_mm * factor, z.y_min_mm * factor),
+            (z.x_max_mm * factor, z.y_max_mm * factor),
+            (z.x_min_mm * factor, z.y_max_mm * factor),
         ]
-        for text, x in zip(row, col_x):
-            msp.add_text(text, dxfattribs={"layer": "STR-DIM-TEXT", "height": 2.8}).set_placement((x, y))
+        msp.add_lwpolyline(pts, close=True, dxfattribs={"layer": "STR-CONC-HIDDEN"})
+        msp.add_text(
+            z.name,
+            dxfattribs={"layer": "STR-DIM-TEXT", "height": 180 * factor if not scale_to_meters_for_plot else 0.2},
+        ).set_placement(((z.x_min_mm + z.x_max_mm) * 0.5 * factor, (z.y_min_mm + z.y_max_mm) * 0.5 * factor))
+
+    # Beams
+    for beam in layout.beams:
+        p0 = (beam.start_xy_mm[0] * factor, beam.start_xy_mm[1] * factor)
+        p1 = (beam.end_xy_mm[0] * factor, beam.end_xy_mm[1] * factor)
+        layer = "STR-REBAR-MAIN" if beam.role != MemberRole.TRANSFER else "STR-REBAR-LINK"
+        msp.add_line(p0, p1, dxfattribs={"layer": layer})
+        mid = ((p0[0] + p1[0]) * 0.5, (p0[1] + p1[1]) * 0.5)
+        msp.add_text(
+            f"{beam.mark} ({beam.width_mm:.0f}x{beam.depth_mm:.0f})",
+            dxfattribs={"layer": "STR-REBAR-BARMARK", "height": 140 * factor if not scale_to_meters_for_plot else 0.16},
+        ).set_placement(mid)
+
+    # Columns
+    for col in layout.columns:
+        hw = (col.width_mm * 0.5) * factor
+        hd = (col.depth_mm * 0.5) * factor
+        cx, cy = col.x_mm * factor, col.y_mm * factor
+        rect = [(cx - hw, cy - hd), (cx + hw, cy - hd), (cx + hw, cy + hd), (cx - hw, cy + hd)]
+        msp.add_lwpolyline(rect, close=True, dxfattribs={"layer": "STR-CONC-OUTLINE"})
+        msp.add_text(
+            col.mark,
+            dxfattribs={"layer": "STR-REBAR-BARMARK", "height": 150 * factor if not scale_to_meters_for_plot else 0.18},
+        ).set_placement((cx + hw + (40 * factor if not scale_to_meters_for_plot else 0.05), cy))
+
+    # Header & draft stamp
+    stamp_y = max_y + ext + (550 * factor if not scale_to_meters_for_plot else 0.65)
+    msp.add_text(
+        f"{title_block.get('consultancy_name', 'Raza Consultancy Associates')} | "
+        f"{title_block.get('drawing_number', 'STR-FR-01')} | "
+        f"{title_block.get('status', 'PRELIMINARY — NOT FOR CONSTRUCTION')}",
+        dxfattribs={"layer": "STAMP-DRAFT", "height": 240 * factor if not scale_to_meters_for_plot else 0.28},
+    ).set_placement((min_x, stamp_y))
 
     doc.saveas(output_path)
     return output_path
-
-
-# =============================================================================
-# 3. STREAMLIT WORKSPACE (RUNTIME + BBS & DXF DETAILING)
-# =============================================================================
-
-@st.cache_data(show_spinner=False)
-def collect_runtime_info() -> dict[str, str]:
-    return {
-        "streamlit_version": st.__version__,
-        "python_version": platform.python_version(),
-        "os_platform": f"{platform.system()} {platform.release()}".strip(),
-        "executable": sys.executable,
-        "pid": str(os.getpid()),
-        "utc_boot_time": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
-    }
-
-
-def _default_rebar_items() -> list[RebarItem]:
-    return [
-        RebarItem("B1-T1", "B1", BarShape.STRAIGHT, 16, 3, 4, a_mm=4800.0, cover_mm=30.0),
-        RebarItem("B1-C1", "B1", BarShape.CRANKED, 16, 2, 4, a_mm=4800.0, b_mm=450.0, cover_mm=30.0),
-        RebarItem("B1-L1", "B1", BarShape.STIRRUP, 8, 24, 4, a_mm=230.0, b_mm=450.0, cover_mm=25.0),
-    ]
-
-
-def _compute_payload_hash(title_payload: dict, items: list[RebarItem]) -> str:
-    serialized = json.dumps(
-        {
-            "title": title_payload,
-            "items": [
-                {
-                    "bar_mark": item.bar_mark,
-                    "member_id": item.member_id,
-                    "shape": item.shape.value,
-                    "dia_mm": item.dia_mm,
-                    "count_per_member": item.count_per_member,
-                    "num_members": item.num_members,
-                    "a_mm": item.a_mm,
-                    "b_mm": item.b_mm,
-                    "crank_angle_deg": item.crank_angle_deg,
-                    "hook_count": item.hook_count,
-                    "hook_allowance_d": item.hook_allowance_d,
-                    "cover_mm": item.cover_mm,
-                    "seismic_hooks": item.seismic_hooks,
-                }
-                for item in items
-            ],
-        },
-        sort_keys=True,
-        default=str,
-    )
-    return hashlib.sha256(serialized.encode("utf-8")).hexdigest()[:16]
-
-
-def _items_to_dataframe(items: list[RebarItem]) -> pd.DataFrame:
-    return pd.DataFrame(
-        [
-            {
-                "Mark": item.bar_mark,
-                "Member": item.member_id,
-                "Shape": item.shape.value,
-                "Dia (mm)": item.dia_mm,
-                "Bars/Member": item.count_per_member,
-                "Members": item.num_members,
-                "Total Bars": item.total_bars,
-                "Cut Len (mm)": round(item.cutting_length_mm(), 0),
-                "Total Len (m)": round(item.total_length_m(), 2),
-                "Unit Wt (kg/m)": round(item.unit_weight_kg_per_m, 3),
-                "Total Wt (kg)": round(item.total_weight_kg(), 2),
-            }
-            for item in items
-        ]
-    )
-
-
-def _init_state() -> None:
-    st.session_state.setdefault(STATE_KEY_CLICKS, 0)
-    st.session_state.setdefault(STATE_KEY_BBS_ITEMS, _default_rebar_items())
-
-
-def render_runtime_tab(info: dict[str, str]) -> None:
-    st.subheader("SYSTEM STATUS")
-    c1, c2, c3, c4 = st.columns(4)
-    c1.metric("Streamlit", info["streamlit_version"], "OK")
-    c2.metric("app.py Import", "OK")
-    c3.metric("Page Rendering", "OK")
-    c4.metric("Python", info["python_version"], "OK")
-
-    st.divider()
-    st.subheader("INTERACTION CHECK")
-    if st.button("TEST BUTTON", key="runtime_test", type="primary"):
-        st.session_state[STATE_KEY_CLICKS] += 1
-
-    clicks = st.session_state[STATE_KEY_CLICKS]
-    if clicks > 0:
-        st.success(f"BUTTON WORKING — BUILD 23 PASS (clicks: {clicks})")
-
-
-def render_detailing_tab() -> None:
-    items: list[RebarItem] = st.session_state[STATE_KEY_BBS_ITEMS]
-
-    with st.sidebar:
-        st.header("Title Block & Code")
-        consultancy_name = st.text_input("Consultancy", value="Raza Consultancy Associates")
-        brand_line = st.text_input("Brand Line", value="AHAM ASSOCIATES — Structural & Construction")
-        project_title = st.text_input("Project Title", value="Commercial RCC Frame — Shivpur")
-        project_code = st.text_input("Project Code", value="RCA-VNS-2026-04")
-        drawing_title = st.text_input("Drawing Title", value="Beam Reinforcement & BBS")
-        drawing_number = st.text_input("Drawing No.", value="STR-B-01")
-        sheet_size = st.selectbox("Sheet Size", options=["A3", "A2", "A1", "A4"], index=0)
-        scale_label = st.text_input("Scale", value="1:25 / NTS")
-        concrete_grade = st.selectbox("Concrete Grade", options=["M20", "M25", "M30", "M35", "M40"], index=1)
-        fy_mpa = st.selectbox("Steel Grade fy (MPa)", options=[415, 500, 550], index=1)
-        drawn_by = st.text_input("Drawn By", value="Ahamad Raza")
-        checked_by = st.text_input("Checked By", value="")
-        approved_by = st.text_input("Approved By", value="")
-        issue_date = st.date_input("Issue Date", value=date.today())
-        status = VerificationStatus(
-            st.selectbox("Verification Status", options=[s.value for s in VerificationStatus], index=0)
-        )
-
-        st.divider()
-        if st.button("Reset Sample BBS", use_container_width=True):
-            st.session_state[STATE_KEY_BBS_ITEMS] = _default_rebar_items()
-            st.rerun()
-        if st.button("Reset Click Counter", key="reset_clicks", use_container_width=True):
-            st.session_state[STATE_KEY_CLICKS] = 0
-            st.rerun()
-
-    raw_title_payload = {
-        "consultancy_name": consultancy_name,
-        "brand_line": brand_line,
-        "project_title": project_title,
-        "project_code": project_code,
-        "drawing_title": drawing_title,
-        "drawing_number": drawing_number,
-        "sheet_size": sheet_size,
-        "scale_label": scale_label,
-        "concrete_grade": concrete_grade,
-        "fy_mpa": fy_mpa,
-        "drawn_by": drawn_by,
-        "checked_by": checked_by,
-        "approved_by": approved_by,
-        "issue_date": issue_date.isoformat(),
-        "status": status.value,
-    }
-    input_hash = _compute_payload_hash(raw_title_payload, items)
-
-    revisions = (
-        [
-            RevisionEntry(
-                rev="R0",
-                rev_date=issue_date,
-                description="Initial BBS & detailing issue",
-                drawn_by=drawn_by.strip() or "Ahamad Raza",
-                checked_by=checked_by.strip(),
-            )
-        ]
-        if checked_by.strip()
-        else []
-    )
-
-    title_block = TitleBlockSchema(
-        consultancy_name=consultancy_name,
-        brand_line=brand_line,
-        project_title=project_title,
-        project_code=project_code,
-        drawing_title=drawing_title,
-        drawing_number=drawing_number,
-        sheet_size=sheet_size,
-        scale_label=scale_label,
-        input_hash=input_hash,
-        status=status,
-        drawn_by=drawn_by,
-        checked_by=checked_by,
-        approved_by=approved_by,
-        issue_date=issue_date,
-        revisions=revisions,
-    )
-
-    summary_by_dia = summarize_bbs(items)
-    total_weight_kg = sum(summary_by_dia.values())
-    m1, m2, m3 = st.columns(3)
-    m1.metric("Line Items", len(items))
-    m2.metric("Total Steel Weight", f"{total_weight_kg:,.2f} kg")
-    m3.metric("Payload Hash", title_block.input_hash)
-
-    if items:
-        df = _items_to_dataframe(items)
-        st.dataframe(df, use_container_width=True, hide_index=True)
-
-        main_dia = max((i.dia_mm for i in items if i.shape != BarShape.STIRRUP), default=16)
-        ld = development_length_mm(main_dia, float(fy_mpa), concrete_grade)
-        lap = tension_lap_splice_length_mm(
-            main_dia,
-            float(fy_mpa),
-            concrete_grade,
-            condition=StressCondition.FLEXURAL_TENSION,
-        )
-        st.info(f"IS 456 Reference ({concrete_grade}, Fe{fy_mpa}, {main_dia}mm): Ld = {ld:.0f} mm | Lap = {lap:.0f} mm")
-
-        st.download_button(
-            label="Download BBS CSV",
-            data=df.to_csv(index=False).encode("utf-8"),
-            file_name=f"{title_block.drawing_number}_BBS.csv",
-            mime="text/csv",
-        )
-
-    ack_prelim = True
-    if title_block.status == VerificationStatus.PRELIMINARY:
-        st.warning(f"{title_block.status.value} — Hash: `{title_block.input_hash}`")
-        ack_prelim = st.checkbox("Acknowledge PRELIMINARY status prior to DXF export.")
-
-    dxf_filename = f"{title_block.drawing_number.strip() or 'RAZASTR_DWG'}.dxf"
-    if st.button("Generate DXF", type="primary", disabled=not (ack_prelim and bool(items))):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            out_path = str(Path(tmpdir) / dxf_filename)
-            export_bbs_to_dxf(
-                items=items,
-                title_block={
-                    "consultancy_name": title_block.consultancy_name,
-                    "drawing_number": title_block.drawing_number,
-                    "status": title_block.status.value,
-                },
-                output_path=out_path,
-            )
-            st.session_state.razastr_last_dxf_bytes = Path(out_path).read_bytes()
-            st.session_state.razastr_last_dxf_name = dxf_filename
-
-    if "razastr_last_dxf_bytes" in st.session_state:
-        st.download_button(
-            label=f"Download {st.session_state.razastr_last_dxf_name}",
-            data=st.session_state.razastr_last_dxf_bytes,
-            file_name=st.session_state.razastr_last_dxf_name,
-            mime="application/dxf",
-        )
-
-
-def main() -> None:
-    st.set_page_config(
-        page_title=CONFIG.app_name,
-        page_icon=CONFIG.page_icon,
-        layout="wide",
-        initial_sidebar_state="collapsed",
-    )
-    _init_state()
-    runtime_info = collect_runtime_info()
-
-    st.title(f"{CONFIG.page_icon} {CONFIG.app_name}")
-    st.success(f"{CONFIG.app_name} RUNTIME TEST — APP IS RUNNING")
-    st.caption(CONFIG.build_label)
-
-    tab_detailing, tab_runtime = st.tabs(["📐 Detailing & DXF", "🩺 Runtime Diagnostics"])
-    with tab_detailing:
-        render_detailing_tab()
-    with tab_runtime:
-        render_runtime_tab(runtime_info)
-
-    st.divider()
-    st.warning(CONFIG.disclaimer_warning)
-    st.caption(CONFIG.disclaimer_caption)
-
-
-if __name__ == "__main__":
-    main()
